@@ -75,12 +75,14 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 - Отдельный тест реального бинаря перехватил настоящий исходящий Responses payload: только локальные `exec_command`, `request_user_input`, `view_image`, `write_stdin`; unapproved AGENTS marker отсутствует. Capture endpoint намеренно возвращал отказ, **модель не вызывалась успешно**. Локальные threads разделены, после перезапуска процесса свой thread возобновляется, чужой resume отклоняется.
 - Shell не достигает broker, platform services, VPS gateway или прямого интернета; npm HTTPS работает через разрешённый egress proxy, произвольные домены отвергаются.
 - В двух репозиториях выполнены настоящие локальные commits под разными авторами. Реальные GitHub accounts ещё не подключены.
-- Создан реальный зашифрованный backup, выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
+- Создан реальный зашифрованный backup (последний: `/srv/smaartex-code/backups/20261007T211917Z.tar.gpg`, включает исходники, данные и зависимости проектов), выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
 - 11 backend/privacy/RPC тестов и 6 файловых security-тестов пройдены. TypeScript/build checks выполнены; npm audit не сообщил известных vulnerabilities на момент проверки. Это проверка текущего dependency snapshot, а не обещание отсутствия будущих уязвимостей.
 
 Проверена совместимость первой пустой сессии Codex и её архивирование после process restart; реальная локальная история interrupted turn сохраняется (`tests/manager-thread-evidence.json`). Успешный model inference этим не заявляется.
 
 Отдельно пройдена регрессия ручной остановки: preview/WS reconnect не запускает остановленную среду; только явный Start снимает запрет; idle повторно проверяет активный процесс (`tests/preview-stop-evidence.json`).
+
+Тестовые среды A/B в финальном состоянии остановлены; оба runtime-слота свободны.
 
 Ключевые машинные evidence: `tests/acceptance-evidence.json`, `runtime-evidence.json`, `browser-evidence.json`, `preview-evidence.json`, `privacy-evidence.json`, `backup-evidence.json`, `chatgpt-live-evidence.json`.
 
