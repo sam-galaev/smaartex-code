@@ -8,3 +8,6 @@ vendor/
 test-results/
 playwright-report/
 !infra/.env.example
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
