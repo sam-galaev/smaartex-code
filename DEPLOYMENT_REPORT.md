@@ -171,3 +171,9 @@ systemctl restart smaartex
 Актуальный OAuth provider/протокол сверены с [SIWC registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [refresh/revoke](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), [app-server integration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server), [ограничениями Responses](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) и [исходниками Codex rust-v0.161.0](https://github.com/openai/codex/tree/rust-v0.161.0). Docker устанавливается из [официального Ubuntu repository](https://docs.docker.com/engine/install/ubuntu/).
 
 Подробности: `docs/CODEX_COMPATIBILITY.md`, `SECURITY.md`, `RECOVERY.md`, `OPERATIONS.md`, `README.md`. В локальных тестах OAuth fixtures обозначены явно; product runtime не подменяет официальный Codex mock-агентом.
+
+## Исправление первоначального ввода пароля
+
+Скрипт создания администратора проверяет логин и пароль до обращения к сервису. Пароль короче 12 символов, неправильный состав и несовпадающее подтверждение приводят к понятному сообщению и повторному вводу. Серверная политика 12–256 символов сохранена. Ошибки CLI обрабатываются без traceback; пароль передаётся только через stdin. Запись пароля и отзыв старых сессий выполняются одной транзакцией.
+
+Проверки: 14 регрессионных тестов `tests/tests_admin_cli.py`, настоящий PTY с неверным паролем и повторным запросом, а также `tests/admin-cli-live.mjs`: создание отдельной записи, отказ короткого пароля без изменения действующей сессии, успешный reset, отзыв старой сессии и вход с новым паролем. Тестовая запись удалена; пароль владельца не изменялся.
