@@ -1,0 +1,7 @@
+[Unit]
+Description=Encrypted Smaartex backup
+After=smaartex.service
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/smaartex-code/scripts/backup.sh

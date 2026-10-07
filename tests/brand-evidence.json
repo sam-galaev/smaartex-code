@@ -1,0 +1,27 @@
+[
+  {
+    "id": "BRAND-ASSET",
+    "status": "PASS",
+    "evidence": "Original 824px Smaartex logo loads from local asset; navy theme active"
+  },
+  {
+    "id": "BRAND-ADMIN",
+    "status": "PASS",
+    "evidence": "Authenticated dashboard and system administration render with live API data"
+  },
+  {
+    "id": "BRAND-EDITOR",
+    "status": "PASS",
+    "evidence": "Custom navy/violet/gold Monaco theme renders; real TypeScript file saves exactly via Ctrl+S"
+  },
+  {
+    "id": "BRAND-MOBILE",
+    "status": "PASS",
+    "evidence": "390px branded login/dashboard fit viewport and navigation/logout remain usable"
+  },
+  {
+    "id": "BRAND-JAVASCRIPT",
+    "status": "PASS",
+    "evidence": "Zero browser runtime errors during login, admin, Monaco worker/edit/save and mobile checks"
+  }
+]

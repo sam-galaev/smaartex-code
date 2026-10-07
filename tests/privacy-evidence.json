@@ -1,0 +1,31 @@
+{
+  "version": "0.161.0",
+  "managedRequirements": true,
+  "requestHeaderNames": [
+    "accept",
+    "authorization",
+    "content-length",
+    "content-type",
+    "host",
+    "originator",
+    "session-id",
+    "thread-id",
+    "user-agent",
+    "x-client-request-id",
+    "x-codex-beta-features",
+    "x-codex-turn-metadata",
+    "x-codex-window-id"
+  ],
+  "overridesBlocked": true,
+  "mcpCount": 0,
+  "threadIsolation": true,
+  "threadResumeAfterRestart": true,
+  "toolNames": [
+    "exec_command",
+    "request_user_input",
+    "view_image",
+    "write_stdin"
+  ],
+  "unapprovedAgentInstructionsExcluded": true,
+  "inference": "NOT RUN: capture endpoint rejects requests"
+}

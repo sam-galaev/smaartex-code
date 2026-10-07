@@ -1,0 +1,23 @@
+{
+  "date": "2026-10-07T20:48:49.231Z",
+  "mode": "live-not-fixture",
+  "realInferenceAttempted": false,
+  "results": [
+    {
+      "id": "AUTH-01",
+      "status": "BLOCKED",
+      "detail": "The owner has not completed a compatible ChatGPT-plan authorization; no inference attempted.",
+      "brokerStatus": "disconnected"
+    },
+    {
+      "id": "AUTH-02",
+      "status": "BLOCKED",
+      "detail": "A connected renewable ChatGPT-plan session is required to test token rotation."
+    },
+    {
+      "id": "CODEX-LOCAL-TOOLS",
+      "status": "BLOCKED",
+      "detail": "Real code creation, execution and commits require the owner ChatGPT authorization."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Smaartex Code private coding platform
+After=docker.service smaartex-firewall.service network-online.target
+Requires=docker.service smaartex-firewall.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/smaartex-code
+ExecStart=/opt/smaartex-code/scripts/compose.sh up -d --remove-orphans
+ExecStop=/opt/smaartex-code/scripts/stop.sh
+TimeoutStartSec=180
+TimeoutStopSec=120
+[Install]
+WantedBy=multi-user.target

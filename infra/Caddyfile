@@ -1,0 +1,39 @@
+{
+ auto_https off
+ admin off
+ log {
+  exclude http.log.error
+ }
+}
+:8080 {
+ @wrong not host 127.0.0.1 localhost
+ respond @wrong 403
+ header {
+  X-Content-Type-Options nosniff
+  X-Frame-Options DENY
+  Referrer-Policy no-referrer
+  Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:8080; worker-src 'self' blob:; frame-src http://*.localhost:8081; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+ }
+ handle /internal/* {
+  respond 404
+ }
+ handle /api/* {
+  reverse_proxy control-plane:3001
+ }
+ handle /ws/* {
+  reverse_proxy control-plane:3001
+ }
+ handle /healthz {
+  reverse_proxy control-plane:3001
+ }
+ handle {
+  reverse_proxy web:3000
+ }
+}
+:8081 {
+ @allowed expression `{http.request.host}.matches("^[a-fA-F0-9-]{36}\\.localhost$")`
+ @wrong not expression `{http.request.host}.matches("^[a-fA-F0-9-]{36}\\.localhost$")`
+ respond @wrong 403
+ reverse_proxy preview-gateway:3003
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Smaartex workspace network isolation
+After=docker.service ufw.service
+Requires=docker.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/smaartex-code/scripts/firewall.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target docker.service

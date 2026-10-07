@@ -1,0 +1,32 @@
+// TEST ONLY: simulated OAuth transport, never imported by a deployed service.
+// It provides no model answer; SSE carries test.fixture markers only.
+import {generateKeyPairSync,sign,randomUUID} from 'node:crypto';
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const jwk={...publicKey.export({format:'jwk'}),kid:'fixture-key',alg:'RS256',use:'sig'};
+const nativeFetch=globalThis.fetch;let refreshCount=0,revocations=0,canceledStreams=0,currentRefresh='',client='oaiapp_fixture',nonce;
+const token=(claims)=>{const h=Buffer.from(JSON.stringify({typ:'JWT',alg:'RS256',kid:jwk.kid})).toString('base64url'),b=Buffer.from(JSON.stringify(claims)).toString('base64url');return `${h}.${b}.${sign('RSA-SHA256',Buffer.from(`${h}.${b}`),privateKey).toString('base64url')}`;};
+const response=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'Content-Type':'application/json'}});
+function tokens(initial=false){const now=Math.floor(Date.now()/1000),exp=now+(initial?90:3600),base={iss:'https://auth.openai.com',sub:'fixture-owner',iat:now,nbf:now,exp};currentRefresh='fixture-refresh-'+randomUUID();return {access_token:token({...base,aud:'https://api.openai.com/v1',client_id:client,scope:'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct'}),refresh_token:currentRefresh,id_token:token({...base,exp:now+3600,aud:client,nonce,email:'fixture@example.test'}),expires_in:initial?90:3600,scope:'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',earliest_refresh_at:now};}
+globalThis.fetch=async(input,options={})=>{
+ const url=String(input);
+ if(url==='https://auth.openai.com/.well-known/openid-configuration')return response({issuer:'https://auth.openai.com',jwks_uri:'https://auth.openai.com/.well-known/jwks.json',revocation_endpoint:'https://auth.openai.com/api/accounts/oauth/revoke'});
+ if(url==='https://auth.openai.com/.well-known/jwks.json')return response({keys:[jwk]});
+ if(url==='https://auth.openai.com/api/accounts/oauth/token'){
+  const q=new URLSearchParams(options.body);
+  if(q.get('resource')!=='https://api.openai.com/v1')return response({error:'invalid_resource'},400);
+  if(q.get('grant_type')==='authorization_code'){const code=JSON.parse(Buffer.from(q.get('code'),'base64url'));if(code.delay)await new Promise(r=>setTimeout(r,Math.min(code.delay,200)));nonce=code.nonce;client=q.get('client_id');if(!q.get('code_verifier'))return response({error:'invalid_grant'},400);return response(tokens(true));}
+  if(q.get('grant_type')==='refresh_token'){
+   const old=q.get('refresh_token');await new Promise(r=>setTimeout(r,100));if(old!==currentRefresh)return response({error:'invalid_grant'},400);refreshCount++;return response(tokens());
+  }
+ }
+ if(url==='https://auth.openai.com/api/accounts/oauth/revoke'){const q=new URLSearchParams(options.body);if(q.get('token')===currentRefresh){revocations++;currentRefresh='revoked';}return new Response(null,{status:200});}
+ if(url==='https://api.openai.com/v1/models')return response({object:'list',data:[],fixture:{refreshCount,revocations,canceledStreams,authorizationPresent:!!options.headers.Authorization}});
+ if(url==='https://api.openai.com/v1/responses'){
+  if(JSON.parse(options.body).model==='fixture-rate-limit')return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
+  const encoder=new TextEncoder();let canceled=false;
+  const stream=new ReadableStream({async start(controller){for(let i=0;i<3;i++){await new Promise(r=>setTimeout(r,25));if(canceled)return;controller.enqueue(encoder.encode(`event: test.fixture\ndata: {"sequence":${i}}\n\n`));}if(!canceled)controller.close();},cancel(){canceled=true;canceledStreams++;}});
+  return new Response(stream,{status:200,headers:{'Content-Type':'text/event-stream','x-request-id':'test-request-id'}});
+ }
+ if(url.startsWith('https://auth.openai.com/')||url.startsWith('https://api.openai.com/'))throw new Error('Unexpected official endpoint in fixture');
+ return nativeFetch(input,options);
+};

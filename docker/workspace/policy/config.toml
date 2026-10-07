@@ -1,0 +1,67 @@
+model_provider = "smaartex_chatgpt"
+web_search = "disabled"
+personality = "none"
+developer_instructions = ""
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+allow_login_shell = false
+check_for_update_on_startup = false
+project_doc_max_bytes = 0
+
+[memories]
+use_memories = false
+generate_memories = false
+
+[apps._default]
+enabled = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[shell_environment_policy]
+inherit = "all"
+include_only = ["PATH", "HOME", "USER", "LANG", "TERM", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+
+[model_providers.smaartex_chatgpt]
+name = "Smaartex ChatGPT Plan"
+base_url = "http://auth-broker:8083/v1"
+env_key = "LOCAL_BROKER_PLACEHOLDER"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+
+[features]
+apps = false
+plugins = false
+plugin_sharing = false
+remote_plugin = false
+memories = false
+hooks = false
+browser_use = false
+browser_use_external = false
+browser_use_full_cdp_access = false
+in_app_browser = false
+computer_use = false
+multi_agent = false
+multi_agent_v2 = false
+goals = false
+image_generation = false
+skill_search = false
+skill_mcp_dependency_install = false
+tool_suggest = false
+recommended_plugins = false
+enable_mcp_apps = false
+chronicle = false
+external_agent_memory_import = false
+workspace_dependencies = false
+standalone_web_search = false
+code_mode = false
+code_mode_host = false
+code_mode_only = false
+artifact = false
+realtime_conversation = false
+enable_request_compression = false
+skip_host_skill_discovery = true

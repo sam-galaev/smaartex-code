@@ -1,0 +1,11 @@
+[Unit]
+Description=Read-only verification of Smaartex after host boot
+After=smaartex.service
+Requires=smaartex.service
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/smaartex-code/scripts/verify-after-boot.sh
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,45 @@
+{
+  "date": "2026-10-07T20:33:18.145Z",
+  "results": [
+    {
+      "id": "CTX-LIVE",
+      "status": "PASS",
+      "detail": "Two real read-only agent containers audit 29 disabled features, managed requirements and zero MCP servers"
+    },
+    {
+      "id": "ISO-THREAD-LIVE",
+      "status": "PASS",
+      "detail": "Two real app-servers create distinct thread IDs; manager refuses foreign thread resume before RPC"
+    },
+    {
+      "id": "CTX-REVIEW-LIVE",
+      "status": "PASS",
+      "detail": "Project config override is rejected; AGENTS requires explicit digest approval, then clean audit succeeds"
+    },
+    {
+      "id": "NETWORK-LIVE",
+      "status": "PASS",
+      "detail": "Both shells cannot reach broker, platform, host gateway or direct internet; npm HTTPS works through allowlisted proxy and arbitrary domains are denied"
+    },
+    {
+      "id": "PREVIEW-FIXTURES",
+      "status": "PASS",
+      "detail": "Real HTTP and RFC6455 WebSocket preview servers run on port 3000 in both workspace shells"
+    },
+    {
+      "id": "GIT-LOCAL",
+      "status": "PASS",
+      "detail": "Two real repositories commit under distinct configured authors; each agent sees only its owner Git identity. GitHub authentication/push/PR not performed."
+    },
+    {
+      "id": "CTX-IMMUTABLE",
+      "status": "PASS",
+      "detail": "Both non-root agent containers are unable to open managed requirements or pinned CODEX_HOME configuration for writing."
+    },
+    {
+      "id": "IDLE-LIVE",
+      "status": "PASS",
+      "detail": "A real development server prevents idle sleep after 31 minutes of simulated inactivity; after its exit the scheduler stops both containers, and opening the preserved marker lazily restarts the workspace."
+    }
+  ]
+}

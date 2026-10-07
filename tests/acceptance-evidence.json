@@ -1,0 +1,55 @@
+{
+  "date": "2026-10-07T20:52:11.784Z",
+  "results": [
+    {
+      "id": "APP-LOGIN",
+      "status": "PASS",
+      "detail": "Real PostgreSQL Argon2id session login succeeds"
+    },
+    {
+      "id": "WORKSPACE-CRUD",
+      "status": "PASS",
+      "detail": "Two internal users create and start two real container pairs"
+    },
+    {
+      "id": "ISO-03",
+      "status": "PASS",
+      "detail": "Project markers and mounts separated in both shell and agent"
+    },
+    {
+      "id": "ISO-04-REST",
+      "status": "PASS",
+      "detail": "Forged workspace UUID rejected before manager access"
+    },
+    {
+      "id": "ISO-05",
+      "status": "PASS",
+      "detail": "Traversal, absolute paths and symlink to Git configuration rejected"
+    },
+    {
+      "id": "AUTH-03-04-ISO-06",
+      "status": "PASS",
+      "detail": "No OAuth auth.json, API key environment, host secret tree, Docker socket or root privilege in any workspace container"
+    },
+    {
+      "id": "ISO-04-WS",
+      "status": "PASS",
+      "detail": "Foreign terminal WebSocket upgrades rejected"
+    },
+    {
+      "id": "TERMINAL",
+      "status": "PASS",
+      "detail": "Real Docker exec PTY accepts Unicode input/output and resize"
+    },
+    {
+      "id": "PERSIST-01",
+      "status": "PASS",
+      "detail": "Container stop/start preserves project files and independent Git authors"
+    },
+    {
+      "id": "APP-SECURITY",
+      "status": "PASS",
+      "detail": "Anonymous access, non-admin administration and missing CSRF are rejected"
+    }
+  ]
+}

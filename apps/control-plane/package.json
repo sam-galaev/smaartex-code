@@ -1,0 +1,1 @@
+{"name":"@smaartex/control-plane","private":true,"type":"module","scripts":{"start":"tsx src/index.ts"}}

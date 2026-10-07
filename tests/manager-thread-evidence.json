@@ -1,0 +1,21 @@
+{
+  "date": "2026-10-07T20:56:24.371Z",
+  "realInference": false,
+  "results": [
+    {
+      "id": "FRESH-THREAD",
+      "status": "PASS",
+      "detail": "Control-plane reads a native empty thread and manager reuses it without invalid resume; disconnected public turn is rejected."
+    },
+    {
+      "id": "EMPTY-THREAD-RESTART",
+      "status": "PASS",
+      "detail": "An unpersisted empty thread after app-server restart returns explicit 409 and can still be archived."
+    },
+    {
+      "id": "LOCAL-HISTORY-RESTART",
+      "status": "PASS",
+      "detail": "A real Codex user turn intentionally interrupted against a disconnected broker persists and resumes across an app-server restart; no successful inference is claimed."
+    }
+  ]
+}

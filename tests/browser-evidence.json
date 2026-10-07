@@ -1,0 +1,47 @@
+[
+  {
+    "id": "UI-LOGIN",
+    "status": "PASS",
+    "evidence": "Actual administrator login through browser and HttpOnly session"
+  },
+  {
+    "id": "UI-ADMIN-USERS",
+    "status": "PASS",
+    "evidence": "Authenticated administration page rendered with real API data"
+  },
+  {
+    "id": "UI-ADMIN-OPENAI",
+    "status": "PASS",
+    "evidence": "Authenticated administration page rendered with real API data"
+  },
+  {
+    "id": "UI-ADMIN-SYSTEM",
+    "status": "PASS",
+    "evidence": "Authenticated administration page rendered with real API data"
+  },
+  {
+    "id": "UI-MONACO",
+    "status": "PASS",
+    "evidence": "File created in UI, edited in local Monaco, saved with Ctrl+S and read back through API"
+  },
+  {
+    "id": "UI-XTERM",
+    "status": "PASS",
+    "evidence": "Browser xterm connected to real Docker PTY and executed arithmetic command"
+  },
+  {
+    "id": "UI-PREVIEW",
+    "status": "PASS",
+    "evidence": "Fresh ticket opens workspace-specific localhost origin in separate tab; app cookie inaccessible"
+  },
+  {
+    "id": "UI-JAVASCRIPT",
+    "status": "PASS",
+    "evidence": "No browser runtime errors across login, dashboard, admin pages, Monaco, terminal and preview"
+  },
+  {
+    "id": "UI-MOBILE",
+    "status": "PASS",
+    "evidence": "390px Chromium viewport: login and dashboard fit, password dialog and logout work"
+  }
+]

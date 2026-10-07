@@ -1,0 +1,7 @@
+{
+  "date": "2026-10-07T21:15:05.051Z",
+  "id": "PREVIEW-STOP-NO-RESTART",
+  "status": "PASS",
+  "fixture": "b",
+  "detail": "Stopped preview lookups return 409; explicit stop closes terminal/Codex sockets with 1008 and prevents file/RPC/reconnect auto-start. Idle stop rechecks activity and skips a busy terminal. A stale idle job cannot clear manual intent. Explicit start clears it; real idle stops still permit lazy file resume. Both tested containers finish stopped."
+}

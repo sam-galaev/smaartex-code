@@ -1,0 +1,174 @@
+name: smaartex
+x-service: &service
+  image: smaartex-platform:1.0.0
+  build:
+    context: ..
+    dockerfile: docker/service.Dockerfile
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ['/tmp:size=128m,mode=1777']
+  networks: [app]
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: '3'}
+services:
+  postgres:
+    image: postgres:18.6-bookworm@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c
+    container_name: smaartex-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-smaartex_code}
+      POSTGRES_USER: ${POSTGRES_USER:-smaartex_code}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [/srv/smaartex-code/postgres:/var/lib/postgresql]
+    networks: [app]
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U smaartex_code -d smaartex_code']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  control-plane:
+    <<: *service
+    container_name: smaartex-control
+    user: '1001:1001'
+    command: [node, --import, tsx, apps/control-plane/src/index.ts]
+    secrets:
+      - postgres_password
+      - source: manager_key_control
+        target: manager_key
+      - source: broker_key_control
+        target: broker_key
+    environment:
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:8080}
+      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://localhost:8081}
+      POSTGRES_DB: ${POSTGRES_DB:-smaartex_code}
+      POSTGRES_USER: ${POSTGRES_USER:-smaartex_code}
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
+      WORKSPACE_IDLE_MINUTES: ${WORKSPACE_IDLE_MINUTES:-30}
+    depends_on:
+      postgres: {condition: service_healthy}
+    mem_limit: 384m
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3001/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  auth-broker:
+    <<: *service
+    container_name: smaartex-broker
+    user: '1002:1002'
+    command: [node, services/auth-broker/index.mjs]
+    environment:
+      SECRET_DIR: /data
+      CODEX_BINARY: /app/vendor/codex
+    secrets: [broker_key, vault_key]
+    volumes: [/srv/smaartex-code/secrets/openai:/data]
+    ports: ['127.0.0.1:1455:1455']
+    networks: [app, egress]
+    mem_limit: 384m
+  workspace-manager:
+    <<: *service
+    container_name: smaartex-manager
+    user: '0:0'
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    command: [node, --import, tsx, services/workspace-manager/src/index.ts]
+    secrets: [manager_key]
+    environment:
+      WORKSPACE_ROOT: /srv/smaartex-code/workspaces
+      USER_ROOT: /srv/smaartex-code/users
+      STATE_ROOT: /srv/smaartex-code/manager
+      WORKSPACE_IMAGE: smaartex-workspace:0.161.0
+      BROKER_CONTAINER: smaartex-broker
+      EGRESS_CONTAINER: smaartex-egress
+      PREVIEW_CONTAINER: smaartex-preview
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
+      SHELL_MEMORY: ${SHELL_MEMORY:-805306368}
+      AGENT_MEMORY: ${AGENT_MEMORY:-805306368}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/smaartex-code/workspaces:/srv/smaartex-code/workspaces
+      - /srv/smaartex-code/users:/srv/smaartex-code/users
+      - /srv/smaartex-code/manager:/srv/smaartex-code/manager
+      - /opt/smaartex-code/docker/workspace/policy:/policy:ro
+    mem_limit: 384m
+  preview-gateway:
+    <<: *service
+    container_name: smaartex-preview
+    user: '1003:1003'
+    command: [node, --import, tsx, services/preview-gateway/src/index.ts]
+    secrets:
+      - source: manager_key_preview
+        target: manager_key
+    environment:
+      CONTROL_PLANE_URL: http://control-plane:3001
+      MANAGER_URL: http://workspace-manager:3002
+      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://localhost:8081}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:8080}
+    mem_limit: 256m
+  web:
+    image: smaartex-web:1.0.0
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    container_name: smaartex-web
+    restart: unless-stopped
+    read_only: true
+    user: '1000:1000'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:size=64m,mode=1777']
+    networks: [app]
+    mem_limit: 512m
+  caddy:
+    image: caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    container_name: smaartex-caddy
+    restart: unless-stopped
+    ports: ['127.0.0.1:8080:8080','127.0.0.1:8081:8081']
+    volumes: ['./Caddyfile:/etc/caddy/Caddyfile:ro']
+    networks: [app, ingress]
+    read_only: true
+    tmpfs: [/data:size=16m,/config:size=16m]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+  egress:
+    image: smaartex-egress:1.0.0
+    build:
+      context: ..
+      dockerfile: infra/egress.Dockerfile
+    container_name: smaartex-egress
+    restart: unless-stopped
+    networks: [egress]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ['/tmp:size=64m,mode=1777','/var/log/squid:size=16m,mode=777','/var/spool/squid:size=16m,mode=777']
+    mem_limit: 192m
+networks:
+  ingress:
+    name: smaartex-ingress
+  app:
+    name: smaartex-app
+    internal: true
+  egress:
+    name: smaartex-egress
+secrets:
+  postgres_password:
+    file: /srv/smaartex-code/secrets/app/postgres_password
+  manager_key:
+    file: /srv/smaartex-code/secrets/app/manager_key
+  broker_key:
+    file: /srv/smaartex-code/secrets/app/broker_key
+  vault_key:
+    file: /srv/smaartex-code/secrets/app/vault_key
+  manager_key_control:
+    file: /srv/smaartex-code/secrets/app/manager_key_control
+  manager_key_preview:
+    file: /srv/smaartex-code/secrets/app/manager_key_preview
+  broker_key_control:
+    file: /srv/smaartex-code/secrets/app/broker_key_control

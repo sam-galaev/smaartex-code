@@ -1,0 +1,10 @@
+{
+  "date": "2026-10-07T20:34:01.762Z",
+  "privateHTTP": true,
+  "websocketHMR": true,
+  "uniqueOrigins": true,
+  "foreignCookieRejected": true,
+  "crossOriginRejected": true,
+  "projectCookiesStripped": true,
+  "projectCORSStripped": true
+}

@@ -1,0 +1,10 @@
+node_modules/
+.next/
+dist/
+.env
+infra/.env
+vendor/
+*.log
+test-results/
+playwright-report/
+!infra/.env.example

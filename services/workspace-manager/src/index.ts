@@ -1,0 +1,200 @@
+import Fastify from 'fastify';
+import websocket from '@fastify/websocket';
+import Docker from 'dockerode';
+import { timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { CodexBridge } from './codex.ts';
+
+const root=process.env.DATA_ROOT||'/srv/smaartex-code';
+const policyRoot=process.env.HOST_POLICY_ROOT||'/opt/smaartex-code/docker/workspace/policy';
+const image=process.env.WORKSPACE_IMAGE||'smaartex-workspace:0.161.0';
+const maxRunning=Number(process.env.MAX_RUNNING_WORKSPACES||2);
+const memory=Number(process.env.WORKSPACE_MEMORY_MB||768)*1024*1024;
+const memoryFor=(role:'shell'|'agent')=>Number(process.env[role==='shell'?'SHELL_MEMORY':'AGENT_MEMORY']||memory);
+const cpusFor=(role:'shell'|'agent')=>Number(process.env[role==='shell'?'SHELL_CPUS':'AGENT_CPUS']||1)*1000000000;
+const docker=new Docker({socketPath:'/var/run/docker.sock'});
+const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
+const app=Fastify({logger:false,bodyLimit:3*1024*1024});
+await app.register(websocket,{options:{maxPayload:1024*1024}});
+type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[]};
+const registryFile=path.join(root,'manager','registry.json');
+await fs.mkdir(path.dirname(registryFile),{recursive:true,mode:0o700});
+let registry:Record[]=[];
+try{registry=JSON.parse(await fs.readFile(registryFile,'utf8'));}catch(e:any){if(e.code!=='ENOENT')throw e;}
+let lock=Promise.resolve();
+async function serial<T>(fn:()=>Promise<T>):Promise<T>{const old=lock;let unlock!:()=>void;lock=new Promise(r=>unlock=r);await old;try{return await fn();}finally{unlock();}}
+let persistence=Promise.resolve();
+async function persist(){persistence=persistence.catch(()=>{}).then(async()=>{const temp=registryFile+'.tmp',file=await fs.open(temp,'w',0o600);try{await file.writeFile(JSON.stringify(registry));await file.sync();}finally{await file.close();}await fs.rename(temp,registryFile);const dir=await fs.open(path.dirname(registryFile),'r');try{await dir.sync();}finally{await dir.close();}});return persistence;}
+const agents=new Map<string,CodexBridge>();
+const terminals=new Map<string,Set<any>>();
+const initializing=new Map<string,Promise<CodexBridge>>();
+function fail(message:string,statusCode=400):never{throw Object.assign(new Error(message),{statusCode});}
+function uuid(value:unknown):string{if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))fail('Invalid workspace identifier');return value.toLowerCase();}
+function record(id:unknown,includeDeleted=false){const r=registry.find(x=>x.id===uuid(id));if(!r||r.deletedAt&&!includeDeleted)fail('Workspace not found',404);return r;}
+function names(r:Record){return {shell:`smaartex-ws-${r.id}-shell`,agent:`smaartex-ws-${r.id}-agent`,shellNet:`smaartex-ws-${r.id}-shell`,agentNet:`smaartex-ws-${r.id}-agent`};}
+function auth(req:any){const actual=Buffer.from((req.headers.authorization||'').replace(/^Bearer /,''));const expected=Buffer.from(key);if(actual.length!==expected.length||!timingSafeEqual(actual,expected))fail('Unauthorized',401);}
+app.addHook('onRequest',async(req)=>{if(req.url.split('?')[0]!=='/healthz')auth(req);});
+app.setErrorHandler((e:any,req,reply)=>{const privacy=typeof e.message==='string'&&e.message.startsWith('Privacy policy violation'),status=privacy?409:e.statusCode||500;process.stderr.write(JSON.stringify({service:'workspace-manager',event:'runtime.error',route:req.routeOptions.url,status})+'\n');reply.code(status).send({error:privacy?'Privacy policy violation / unsupported Codex version':e.statusCode?e.message:'Runtime operation failed'});});
+app.get('/healthz',async()=>({ok:true,service:'workspace-manager'}));
+async function inspect(name:string){try{return await docker.getContainer(name).inspect();}catch(e:any){if(e.statusCode===404)return null;throw e;}}
+async function command(r:Record,cmd:string[],input?:string,containerType:'shell'|'agent'='shell',timeout=15000):Promise<{stdout:string,stderr:string,code:number}>{
+  const container=docker.getContainer(names(r)[containerType]);
+  const exec=await container.exec({Cmd:cmd,AttachStdout:true,AttachStderr:true,AttachStdin:input!==undefined,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
+  const stream:any=await exec.start({hijack:true,stdin:input!==undefined});
+  const stdout=new PassThrough(),stderr=new PassThrough();docker.modem.demuxStream(stream,stdout,stderr);
+  let out='',err='';stdout.on('data',x=>{out+=x.toString();if(out.length>4*1024*1024)stream.destroy();});stderr.on('data',x=>{err+=x.toString();if(err.length>65536)stream.destroy();});
+  if(input!==undefined)stream.end(input);
+  await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{stream.destroy();reject(new Error('Runtime command timed out'));},timeout);stream.on('end',()=>{clearTimeout(timer);resolve();});stream.on('error',(e:any)=>{clearTimeout(timer);reject(e);});});
+  const state=await exec.inspect();return {stdout:out,stderr:err,code:state.ExitCode??1};
+}
+async function file(r:Record,request:any){await ensureRunning(r);const result=await command(r,['python3','/usr/local/lib/smaartex-files.py'],JSON.stringify(request));let answer;try{answer=JSON.parse(result.stdout);}catch{fail('File operation failed',500);}if(!answer.ok)fail(answer.error||'Project operation refused',answer.code===2?404:400);r.lastActiveAt=new Date().toISOString();return answer.result;}
+async function directory(p:string){await fs.mkdir(p,{recursive:true,mode:0o700});await fs.chown(p,1000,1000);}
+async function diskGuard(){const s=await fs.statfs(root);if(s.bavail*s.bsize<2*1024*1024*1024)fail('Less than 2 GiB of disk remains; free space before starting workspaces',507);}
+async function createStorage(r:Record){
+  const base=path.join(root,'workspaces',r.id),git=path.join(root,'users',r.ownerId,'git');
+  for(const p of ['project','shell-home','agent-home','codex-home'])await directory(path.join(base,p));
+  for(const p of ['','gh','ssh'])await directory(path.join(git,p));
+  const config=path.join(git,'gitconfig');try{await fs.writeFile(config,'[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = /workspace\n',{flag:'wx',mode:0o600});await fs.chown(config,1000,1000);}catch(e:any){if(e.code!=='EEXIST')throw e;}
+  for(const role of ['shell','agent']){await directory(path.join(base,`${role}-home`,'.config'));}
+}
+async function ensureNetwork(r:Record,role:'shell'|'agent'){
+  const netName=names(r)[role+'Net' as 'shellNet'|'agentNet'];
+  try{await docker.getNetwork(netName).inspect();}catch(e:any){if(e.statusCode!==404)throw e;await docker.createNetwork({Name:netName,Driver:'bridge',Internal:true,EnableIPv6:false,Labels:{'smaartex.managed':'true','smaartex.workspace':r.id},IPAM:{Config:[{Subnet:`10.203.${r.slot*2+(role==='agent'?1:0)}.0/28`}]}});}
+  const net=docker.getNetwork(netName),subnet=`10.203.${r.slot*2+(role==='agent'?1:0)}`;
+  for(const service of ['smaartex-egress','smaartex-preview',...(role==='agent'?['smaartex-broker']:[])]){
+    const state=await inspect(service);if(!state)throw new Error('Required workspace service is unavailable');
+    const endpoint=state.NetworkSettings.Networks[netName],address=`${subnet}.${service==='smaartex-egress'?2:service==='smaartex-preview'?4:3}`;
+    if(endpoint&&endpoint.IPAddress!==address)throw new Error('Workspace network requires managed migration');
+    if(!endpoint)await net.connect({Container:service,EndpointConfig:{Aliases:[service==='smaartex-broker'?'auth-broker':service],IPAMConfig:{IPv4Address:address}}});
+  }
+}
+async function createContainer(r:Record,role:'shell'|'agent'){
+  const n=names(r);if(await inspect(n[role]))return;
+  const base=path.join(root,'workspaces',r.id),git=path.join(root,'users',r.ownerId,'git');
+  const binds=[`${base}/project:/workspace:rw`,`${base}/${role}-home:/home/dev:rw`,`${git}:/home/dev/.git:rw`,`${git}/gh:/home/dev/.config/gh:rw`,`${git}/ssh:/home/dev/.ssh:rw`];
+  if(role==='agent')binds.push(`${base}/codex-home:/home/dev/.codex:rw`,`${policyRoot}/config.toml:/home/dev/.codex/config.toml:ro`);
+  await docker.createContainer({name:n[role],Image:image,User:'1000:1000',WorkingDir:'/workspace',Cmd:['sleep','infinity'],Env:['HOME=/home/dev','USER=dev','LANG=C.UTF-8','TERM=xterm-256color','CODEX_HOME=/home/dev/.codex','GH_CONFIG_DIR=/home/dev/.config/gh','GIT_CONFIG_GLOBAL=/home/dev/.git/gitconfig','HTTP_PROXY=http://smaartex-egress:3128','HTTPS_PROXY=http://smaartex-egress:3128','http_proxy=http://smaartex-egress:3128','https_proxy=http://smaartex-egress:3128','NO_PROXY=localhost,127.0.0.1,auth-broker','no_proxy=localhost,127.0.0.1,auth-broker',...(role==='agent'?['LOCAL_BROKER_PLACEHOLDER=local']:[])],Labels:{'smaartex.managed':'true','smaartex.workspace':r.id,'smaartex.owner':r.ownerId,'smaartex.role':role},NetworkingConfig:{EndpointsConfig:{[n[role+'Net' as 'shellNet'|'agentNet']]:{IPAMConfig:{IPv4Address:`10.203.${r.slot*2+(role==='agent'?1:0)}.5`}}}},HostConfig:{Binds:binds,NetworkMode:n[role+'Net' as 'shellNet'|'agentNet'],ReadonlyRootfs:true,CapDrop:['ALL'],SecurityOpt:['no-new-privileges:true'],Memory:memoryFor(role),MemorySwap:memoryFor(role),NanoCpus:cpusFor(role),PidsLimit:256,Tmpfs:{'/tmp':'rw,nosuid,nodev,size=256m,mode=1777'},RestartPolicy:{Name:'no'},LogConfig:{Type:'json-file',Config:{'max-size':'5m','max-file':'2'}}}});
+}
+async function ensureRunning(r:Record,explicit=false){return serial(async()=>{
+  if(explicit){r.manualStopped=false;await persist();}
+  else if(r.manualStopped)fail('Workspace was stopped explicitly; use Start before opening files, terminal or Codex',409);
+  const n=names(r),s=await inspect(n.shell),a=await inspect(n.agent);
+  // Compose recreations detach shared service containers from dynamic networks.
+  for(const role of ['shell','agent'] as const)await ensureNetwork(r,role);
+  if(!s?.State.Running||!a?.State.Running){
+    await diskGuard();
+    const live=await docker.listContainers({filters:JSON.stringify({label:['smaartex.managed=true','smaartex.role=shell']})});
+    if(!s?.State.Running&&live.length>=maxRunning)fail('Concurrent workspace limit reached; stop another workspace',409);
+    await createStorage(r);
+    try{for(const role of ['shell','agent'] as const){await createContainer(r,role);const c=docker.getContainer(n[role]);if(!(await c.inspect()).State.Running)await c.start();}}
+    catch(error){for(const name of [n.shell,n.agent]){const c=await inspect(name);if(c?.State.Running)await docker.getContainer(name).stop({t:5}).catch(()=>{});}throw error;}
+  }
+  r.lastActiveAt=new Date().toISOString();await persist();return {status:'running'};
+});}
+async function stop(r:Record,reason:'manual'|'idle'='manual'){return serial(async()=>{if(reason==='idle'&&(await status(r)).busy)return {status:'running',skipped:'busy'};r.manualStopped=r.manualStopped===true||reason==='manual';await persist();agents.get(r.id)?.close(1008,'Workspace stopped');agents.delete(r.id);for(const stream of terminals.get(r.id)||[]){stream.smaartexPeer?.close(1008,'Workspace stopped');stream.destroy();}terminals.delete(r.id);for(const name of [names(r).shell,names(r).agent]){const s=await inspect(name);if(s?.State.Running)await docker.getContainer(name).stop({t:15});}return {status:'stopped'};});}
+async function status(r:Record){
+  const n=names(r),s=await inspect(n.shell),a=await inspect(n.agent);let hasProcesses=false;
+  for(const c of [s,a])if(c?.State.Running){const top:any=await docker.getContainer(c.Id).top({ps_args:'-eo pid,args'});hasProcesses ||= (top.Processes||[]).some((row:string[])=>{const cmd=row.slice(1).join(' ');return !/^((\/usr\/bin\/)?tini\b|sleep infinity$|codex app-server\b|.*\/codex app-server\b|ps -eo pid,args$)/.test(cmd);});}
+  return {id:r.id,status:s?.State.Running&&a?.State.Running?'running':'stopped',manualStopped:!!r.manualStopped,lastActiveAt:r.lastActiveAt,busy:hasProcesses||!!agents.get(r.id)?.busy||!!terminals.get(r.id)?.size,hasProcesses,terminals:terminals.get(r.id)?.size||0,activeTurn:!!agents.get(r.id)?.busy,deletedAt:r.deletedAt||null};
+}
+async function policy(r:Record){const p=await file(r,{action:'policy'});return {...p,approved:p.files.length===0||r.approvedDigest===p.digest,canApprove:!p.forbidden};}
+async function readyAgent(r:Record){
+  await ensureRunning(r);const p=await policy(r);
+  const globalCheck=await command(r,['python3','-c','import json,os; paths=["/home/dev/AGENTS.md","/home/dev/AGENTS.override.md","/home/dev/.codex/AGENTS.md","/home/dev/.codex/AGENTS.override.md","/home/dev/.codex/auth.json","/home/dev/.codex/hooks.json"]; print(json.dumps([p for p in paths if os.path.lexists(p)]))'],undefined,'agent');
+  if(globalCheck.code!==0||JSON.parse(globalCheck.stdout).length)fail('Privacy policy violation: global instructions, hooks or credentials in agent home',409);
+  if(p.forbidden)fail('Project contains forbidden Codex/MCP/hooks configuration; remove or quarantine it before running Codex',409);
+  if(!p.approved)fail('Review project instructions before running Codex',409);
+  if(agents.get(r.id)?.ready)return agents.get(r.id)!;
+  if(initializing.has(r.id))return initializing.get(r.id)!;
+  const version=await command(r,['codex','--version'],undefined,'agent');if(version.code!==0||version.stdout.trim()!=='codex-cli 0.161.0')fail('Privacy policy violation: unsupported Codex version',409);
+  if(agents.get(r.id)?.ready)return agents.get(r.id)!;if(initializing.has(r.id))return initializing.get(r.id)!;
+  const operation=(async()=>{const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}});agents.set(r.id,bridge);try{await bridge.start(p.files.length>0);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
+}
+app.post('/workspaces/:id/create',async(req:any)=>{
+  const id=uuid(req.params.id),ownerId=uuid(req.body?.ownerId);
+  return serial(async()=>{const existing=registry.find(x=>x.id===id);if(existing){if(existing.ownerId!==ownerId||existing.deletedAt)fail('Workspace identifier already registered',409);return {id,status:'stopped'};}
+  const slot=Array.from({length:120},(_,i)=>i).find(i=>!registry.some(r=>r.slot===i));if(slot===undefined)fail('Workspace registry capacity reached',409);
+  await diskGuard();const r:Record={id,ownerId,slot,createdAt:new Date().toISOString(),lastActiveAt:new Date().toISOString(),threads:[]};await createStorage(r);registry.push(r);await persist();return {id,status:'stopped'};});
+});
+app.post('/workspaces/:id/start',async(req:any)=>ensureRunning(record(req.params.id),true));
+app.post('/workspaces/:id/stop',async(req:any)=>stop(record(req.params.id),req.body?.reason==='idle'?'idle':'manual'));
+app.get('/workspaces/:id/status',async(req:any)=>status(record(req.params.id)));
+app.post('/workspaces/:id/activity',async(req:any)=>{const r=record(req.params.id);r.lastActiveAt=new Date().toISOString();await persist();return {ok:true};});
+app.delete('/workspaces/:id',async(req:any)=>{const r=record(req.params.id);await stop(r);r.deletedAt=new Date().toISOString();await persist();return {quarantined:true};});
+app.post('/workspaces/:id/restore',async(req:any)=>{const r=record(req.params.id,true);delete r.deletedAt;await persist();return {restored:true};});
+app.get('/health',async()=>({ok:true,maxRunning,memoryPerContainerMiB:memory/1024/1024,workspaces:await Promise.all(registry.filter(r=>!r.deletedAt).map(status)),disk:await fs.statfs(root).then(s=>({availableBytes:s.bavail*s.bsize,totalBytes:s.blocks*s.bsize,warning:s.bavail*s.bsize<5*1024*1024*1024}))}));
+app.get('/workspaces/:id/files',async(req:any)=>file(record(req.params.id),{action:'list',path:req.query.path||''}));
+app.get('/workspaces/:id/file',async(req:any)=>file(record(req.params.id),{action:'read',path:req.query.path}));
+app.put('/workspaces/:id/file',async(req:any)=>file(record(req.params.id),{action:'write',path:req.body?.path,content:req.body?.content}));
+app.post('/workspaces/:id/files',async(req:any)=>file(record(req.params.id),{action:'create',path:req.body?.path,type:req.body?.type,content:req.body?.content}));
+app.post('/workspaces/:id/rename',async(req:any)=>file(record(req.params.id),{action:'rename',path:req.body?.path,newPath:req.body?.newPath}));
+app.delete('/workspaces/:id/files',async(req:any)=>file(record(req.params.id),{action:'delete',path:req.query.path}));
+app.get('/workspaces/:id/policy',async(req:any)=>policy(record(req.params.id)));
+app.post('/workspaces/:id/policy/approve',async(req:any)=>{const r=record(req.params.id),p=await policy(r);if(p.forbidden||p.digest!==req.body?.digest)fail('Policy changed or contains prohibited configuration',409);r.approvedDigest=p.digest;await persist();agents.get(r.id)?.close();agents.delete(r.id);return {approved:true};});
+app.get('/workspaces/:id/git',async(req:any)=>{const r=record(req.params.id);await ensureRunning(r);const [name,email,branch,git,gh]=await Promise.all([command(r,['git','config','--global','user.name']),command(r,['git','config','--global','user.email']),command(r,['git','branch','--show-current']),command(r,['git','status','--short']),command(r,['gh','api','user','--jq','.login'])]);return {name:name.stdout.trim(),email:email.stdout.trim(),branch:branch.code===0?branch.stdout.trim():null,status:git.code===0?git.stdout:null,connected:gh.code===0,username:gh.code===0?gh.stdout.trim():null};});
+app.put('/workspaces/:id/git',async(req:any)=>{const r=record(req.params.id);const {name,email}=req.body||{};if(typeof name!=='string'||!name.trim()||name.length>120||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||/[\r\n\0]/.test(name+email))fail('Invalid Git identity');await ensureRunning(r);for(const [field,value] of [['user.name',name],['user.email',email]])if((await command(r,['git','config','--global',field,value])).code!==0)fail('Cannot write Git identity',500);return {saved:true};});
+app.post('/workspaces/:id/preview-target',async(req:any)=>{
+  const r=record(req.params.id),port=req.body?.port||3000,target=req.body?.target||'shell';
+  if(port!==3000||!['shell','agent'].includes(target))fail('Only workspace preview port 3000 is allowed');
+  const n=names(r),container=await inspect(n[target as 'shell'|'agent']);
+  if(r.manualStopped||!container?.State.Running)fail('Workspace is stopped; start it from the dashboard before opening preview',409);
+  // Preview HTTP/HMR retries are passive. They must never undo an explicit stop.
+  await ensureNetwork(r,target as 'shell'|'agent');
+  return {host:container.NetworkSettings.Networks[n[target+'Net' as 'shellNet'|'agentNet']].IPAddress,port};
+});
+app.post('/workspaces/:id/codex/rpc',async(req:any)=>{
+  const r=record(req.params.id),method=req.body?.method,input=req.body?.params||{};
+  if(!['thread/start','thread/list','thread/read','thread/resume','thread/archive','turn/start','turn/interrupt','model/list','runtime/audit','runtime/respond'].includes(method))fail('Codex operation is not permitted',403);
+  if(method!=='thread/start'&&method!=='thread/list'&&method!=='model/list'&&method!=='runtime/audit'&&method!=='runtime/respond'&&(!r.threads.includes(input.threadId)))fail('Thread not found',404);
+  const bridge=await readyAgent(r);let params:any={};
+  if(method==='runtime/respond')return bridge.respond(String(input.requestId),input.answers);
+  if(method==='runtime/audit')return bridge.audit();
+  if(method==='thread/start'||method==='thread/resume'){await bridge.audit();params={cwd:'/workspace',approvalPolicy:'never',sandbox:'danger-full-access',developerInstructions:'',...(method==='thread/resume'?{threadId:input.threadId}:{}),...(typeof input.model==='string'?{model:input.model}: {})};}
+  if(method==='thread/list')params={limit:100,cwd:'/workspace',archived:false};
+  if(method==='model/list')params={};
+  if(method==='thread/read')params={threadId:input.threadId,includeTurns:true};
+  if(method==='thread/archive')params={threadId:input.threadId};
+  if(method==='turn/interrupt')params={threadId:input.threadId,turnId:input.turnId};
+  if(method==='turn/start'){
+    if(bridge.busy)fail('A Codex turn is already running',409);
+    const prompt=typeof input.text==='string'?input.text:Array.isArray(input.input)?input.input.filter((x:any)=>x.type==='text'&&typeof x.text==='string').map((x:any)=>x.text).join('\n'):'';
+    if(!prompt.trim()||prompt.length>100000)fail('Provide a prompt of 1 to 100000 characters');bridge.busy=true;try{await bridge.audit();}catch(error){bridge.busy=false;throw error;}
+    params={threadId:input.threadId,input:[{type:'text',text:prompt,text_elements:[]}],...(typeof input.model==='string'?{model:input.model}:{}),...( ['low','medium','high','xhigh'].includes(input.effort)?{effort:input.effort}:{})};bridge.busy=true;
+  }
+  let result;try{result=await bridge.call(method,params);}catch(e:any){
+    if(method==='turn/start')bridge.busy=false;
+    if(/no rollout found|rollout.*not found|thread not loaded:|thread not found:|thread [0-9a-f-]{36} not found/i.test(e.message||'')){
+      if(method==='thread/archive'){r.threads=r.threads.filter(id=>id!==input.threadId);bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
+      if(method==='thread/read'||method==='thread/resume')fail('This empty thread has no saved history after runtime restart; create a new session',409);
+    }
+    throw e;
+  }
+  if((method==='thread/start'||method==='thread/resume')&&result.thread?.id&&!r.threads.includes(result.thread.id)){r.threads.push(result.thread.id);await persist();}
+  if(method==='thread/list')result.data=(result.data||[]).filter((x:any)=>r.threads.includes(x.id));
+  r.lastActiveAt=new Date().toISOString();await persist();return result;
+});
+app.get('/ws/workspaces/:id/codex',{websocket:true},(socket,req:any)=>{
+  let after=Number(req.query.after)||0;
+  const collect=(raw:any)=>{try{const m=JSON.parse(raw.toString());if(m.type==='replay'&&Number.isSafeInteger(m.after))after=m.after;}catch{socket.close(1008);}};
+  socket.on('message',collect);
+  void(async()=>{const r=record(req.params.id),bridge=await readyAgent(r);socket.off('message',collect);if(socket.readyState===1)bridge.attach(socket,after);})().catch(()=>socket.close(registry.find(r=>r.id===req.params.id)?.manualStopped?1008:1011,'Codex unavailable: check project policy and connection'));
+});
+app.get('/ws/workspaces/:id/terminal',{websocket:true},(socket,req:any)=>{
+  let stream:any=null,exec:Docker.Exec|null=null,r:Record|null=null;let pending:string[]=[];let pendingBytes=0;
+  let dimensions={w:120,h:30};
+  socket.on('message',(raw:any)=>{try{const m=JSON.parse(raw.toString());if(m.type==='input'&&typeof m.data==='string'&&m.data.length<65536){if(stream){stream.write(m.data);if(r)r.lastActiveAt=new Date().toISOString();}else{pendingBytes+=m.data.length;if(pendingBytes>65536){socket.close(1009);return;}pending.push(m.data);}}if(m.type==='resize'&&Number.isInteger(m.cols)&&Number.isInteger(m.rows)&&m.cols>=10&&m.cols<=500&&m.rows>=2&&m.rows<=200){dimensions={w:m.cols,h:m.rows};if(exec)void exec.resize(dimensions).catch(()=>{});}}catch{socket.close(1008);}});
+  socket.on('close',()=>{if(stream&&!stream.destroyed){stream.write('\x04');stream.end();}if(r)terminals.get(r.id)?.delete(stream);void persist();});
+  void(async()=>{
+    r=record(req.params.id);await ensureRunning(r);if(socket.readyState!==1)return;
+    exec=await docker.getContainer(names(r).shell).exec({Cmd:['bash','--noprofile','--norc'],User:'1000:1000',WorkingDir:'/workspace',AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:true,Env:['TERM=xterm-256color']});
+    stream=await exec.start({hijack:true,stdin:true,Tty:true});if(socket.readyState!==1||r.manualStopped){stream.end('\x04');if(r.manualStopped)socket.close(1008,'Workspace stopped');return;}stream.smaartexPeer=socket;if(!terminals.has(r.id))terminals.set(r.id,new Set());terminals.get(r.id)!.add(stream);
+    stream.on('data',(chunk:any)=>{if(socket.readyState===1)socket.send(chunk,{binary:true});});stream.on('end',()=>socket.close(1000));stream.on('error',()=>socket.close(1011));
+    await exec.resize(dimensions);for(const data of pending)stream.write(data);pending=[];
+  })().catch(()=>socket.close(registry.find(r=>r.id===req.params.id)?.manualStopped?1008:1011,'Terminal unavailable'));
+});
+await app.listen({host:'0.0.0.0',port:Number(process.env.PORT||3002)});
+async function reconcile(){for(const r of registry.filter(r=>!r.deletedAt)){try{if((await inspect(names(r).shell))?.State.Running)for(const role of ['shell','agent'] as const)await ensureNetwork(r,role);}catch{/* Services may still be starting; next operation and interval retry. */}}}
+void serial(reconcile);setInterval(()=>{void serial(reconcile);},60000).unref();
+for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{for(const a of agents.values())a.close();void app.close().then(()=>process.exit(0));});

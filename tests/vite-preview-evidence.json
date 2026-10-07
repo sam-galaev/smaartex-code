@@ -1,0 +1,39 @@
+{
+  "test": "PREVIEW-01",
+  "status": "PASS",
+  "testedAt": "2026-10-07T21:01:18.325Z",
+  "viteVersion": "8.3.3",
+  "nodeVersion": "24.21.0",
+  "browserVersion": "141.0.7390.37",
+  "workspace": "Acceptance A",
+  "packageLockSha256": "d4feff126987b85eefa0797f37b96f620851158329bf3d55c569020de91f7025",
+  "source": "https://vite.dev/config/server-options",
+  "checks": {
+    "realViteDevServer": true,
+    "realBrowserJavaScriptRendered": true,
+    "authenticatedSeparatePreviewOrigin": true,
+    "realViteWebSocketConnected": true,
+    "sourceChangedThroughAuthorizedFileApi": true,
+    "hotModuleReplacementApplied": true,
+    "windowMarkerPreserved": true,
+    "fullNavigationCountUnchanged": true,
+    "hmrUpdateCounter": 1,
+    "browserRuntimeErrors": 0,
+    "httpOnlyPreviewCookie": true
+  },
+  "webSocketEvents": [
+    {
+      "type": "connected"
+    },
+    {
+      "type": "update",
+      "updates": [
+        {
+          "type": "js-update",
+          "path": "/src/main.js",
+          "acceptedPath": "/src/message.js"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "name": "smaartex-code",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "services/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/backup-extract.test.mjs"
+  },
+  "dependencies": {
+    "fastify": "5.12.5",
+    "@fastify/cookie": "11.0.2",
+    "@fastify/websocket": "11.2.0",
+    "@fastify/rate-limit": "10.3.0",
+    "argon2": "0.44.0",
+    "pg": "8.16.3",
+    "ws": "8.22.0",
+    "zod": "4.1.12",
+    "dockerode": "5.0.1",
+    "http-proxy": "1.18.1",
+    "tsx": "4.20.6"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "24.10.0",
+    "@types/pg": "8.15.6",
+    "@types/ws": "8.18.1",
+    "@types/dockerode": "3.3.44",
+    "@types/http-proxy": "1.17.16"
+  },
+  "overrides": {
+    "dompurify": "3.4.16"
+  }
+}
