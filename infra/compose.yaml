@@ -19,15 +19,15 @@ services:
     container_name: smaartex-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-smaartex_code}
-      POSTGRES_USER: ${POSTGRES_USER:-smaartex_code}
+      POSTGRES_DB: ${POSTGRES_DB:-smaartex-code}
+      POSTGRES_USER: ${POSTGRES_USER:-smaartex-code}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets: [postgres_password]
     volumes: [/srv/smaartex-code/postgres:/var/lib/postgresql]
     networks: [app]
     mem_limit: 512m
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U smaartex_code -d smaartex_code']
+      test: [CMD-SHELL, 'pg_isready -U smaartex-code -d smaartex-code']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -45,8 +45,8 @@ services:
     environment:
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:8080}
       PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://localhost:8081}
-      POSTGRES_DB: ${POSTGRES_DB:-smaartex_code}
-      POSTGRES_USER: ${POSTGRES_USER:-smaartex_code}
+      POSTGRES_DB: ${POSTGRES_DB:-smaartex-code}
+      POSTGRES_USER: ${POSTGRES_USER:-smaartex-code}
       MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
       WORKSPACE_IDLE_MINUTES: ${WORKSPACE_IDLE_MINUTES:-30}
     depends_on:

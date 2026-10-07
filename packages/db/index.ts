@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { readFileSync, readdirSync } from 'node:fs';
 import {createHash} from 'node:crypto';
-export const pool = new pg.Pool({host:process.env.PGHOST||'postgres',port:Number(process.env.PGPORT||5432),database:process.env.POSTGRES_DB||'smaartex_code',user:process.env.POSTGRES_USER||'smaartex_code',password:readFileSync(process.env.POSTGRES_PASSWORD_FILE||'/run/secrets/postgres_password','utf8').trim(),max:12});
+export const pool = new pg.Pool({host:process.env.PGHOST||'postgres',port:Number(process.env.PGPORT||5432),database:process.env.POSTGRES_DB||'smaartex-code',user:process.env.POSTGRES_USER||'smaartex-code',password:readFileSync(process.env.POSTGRES_PASSWORD_FILE||'/run/secrets/postgres_password','utf8').trim(),max:12});
 export async function migrate(){
  const c=await pool.connect();
  try{

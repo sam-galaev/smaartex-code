@@ -47,7 +47,7 @@ export class CodexBridge {
     });
     this.stream.on('error',()=>this.close());
     this.stream.on('end',()=>this.close());
-    const clientInfo:ClientInfo={name:'smaartex_code',title:'Smaartex Code',version:'1.0.0'};
+    const clientInfo:ClientInfo={name:'smaartex-code',title:'Smaartex Code',version:'1.0.0'};
     const initialized:InitializeResponse=await this.call('initialize',{clientInfo,capabilities:{experimentalApi:true}});
     if(initialized.codexHome!=='/home/dev/.codex'||initialized.platformOs!=='linux')throw new Error('Privacy policy violation: unexpected Codex home or platform');
     this.stream.write(JSON.stringify({method:'initialized'})+'\n');

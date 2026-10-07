@@ -1,0 +1,14 @@
+{
+  "technicalName": "smaartex-code",
+  "databaseName": "smaartex-code",
+  "databaseRole": "smaartex-code",
+  "sameDatabaseOid": true,
+  "sameRoleOid": true,
+  "tableCountsPreserved": true,
+  "passwordVerifiersUnchanged": true,
+  "preexistingWebSessionValid": true,
+  "stableOAuthHostId": true,
+  "temporaryMaintenanceRoleRemoved": true,
+  "previousDatabaseAndRoleAbsent": true,
+  "health": "PASS"
+}

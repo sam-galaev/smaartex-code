@@ -838,8 +838,8 @@ npm run dev -- --host 0.0.0.0 --port 3000
 APP_DOMAIN=
 PREVIEW_DOMAIN=
 APP_PUBLIC_URL=
-POSTGRES_DB=smaartex_code
-POSTGRES_USER=smaartex_code
+POSTGRES_DB=smaartex-code
+POSTGRES_USER=smaartex-code
 POSTGRES_PASSWORD=
 SESSION_SECRET=
 WORKSPACE_ROOT=/srv/smaartex-code/workspaces

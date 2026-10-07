@@ -7,7 +7,7 @@ const id=state.b,key=(await fs.readFile('/srv/smaartex-code/secrets/app/manager_
 const ip=(await docker.getContainer('smaartex-manager').inspect()).NetworkSettings.Networks['smaartex-app'].IPAddress;
 const base=`http://${ip}:3002/workspaces/${id}`;
 async function request(route,method='GET',body){const response=await fetch(base+route,{method,headers:{authorization:'Bearer '+key,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});assert.equal(response.status,200);return response.json();}
-function sql(query){return execFileSync('docker',['exec','smaartex-postgres','psql','-U','smaartex_code','-d','smaartex_code','-Atc',query],{encoding:'utf8'}).trim();}
+function sql(query){return execFileSync('docker',['exec','smaartex-postgres','psql','-U','smaartex-code','-d','smaartex-code','-Atc',query],{encoding:'utf8'}).trim();}
 const oldStatus=sql(`SELECT status FROM workspaces WHERE id='${id}'`);assert.equal(oldStatus,'running');
 sql(`UPDATE workspaces SET last_active_at=now()-interval '31 minutes',idle_sleep=true WHERE id='${id}'`);
 assert.equal((await request('/status')).hasProcesses,true);

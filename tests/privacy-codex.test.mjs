@@ -21,7 +21,7 @@ function bridge(jail,home,extra=[]) {
  return {p,events,stderr:()=>stderr,rpc:(method,params={})=>new Promise((resolve,reject)=>{const id=++n,timer=setTimeout(()=>{calls.delete(id);reject(new Error(`RPC timeout ${method}: ${stderr.slice(-1000)}`));},20000);calls.set(id,{resolve,reject,timer});p.stdin.write(JSON.stringify({id,method,params})+'\n');}),notify:(method,params={})=>p.stdin.write(JSON.stringify({method,params})+'\n'),close:async()=>{if(p.exitCode!==null)return;p.kill('SIGTERM');await new Promise(r=>p.once('exit',r));}};
 }
 async function ownership(root) {for(const ent of await fs.readdir(root,{withFileTypes:true})){const p=path.join(root,ent.name);await fs.chown(p,1000,1000);if(ent.isDirectory())await ownership(p);}}
-async function init(b) {await b.rpc('initialize',{clientInfo:{name:'smaartex_code',title:'Smaartex privacy test',version:'1.0.0'},capabilities:{experimentalApi:true}});b.notify('initialized');}
+async function init(b) {await b.rpc('initialize',{clientInfo:{name:'smaartex-code',title:'Smaartex privacy test',version:'1.0.0'},capabilities:{experimentalApi:true}});b.notify('initialized');}
 
 test('official Codex enforces managed clean policy against project and CLI overrides; homes isolate threads; wire has local tools only',{timeout:120000},async()=>{
  assert.equal(process.getuid(),0,'Privacy integration test requires root for isolated chroot');

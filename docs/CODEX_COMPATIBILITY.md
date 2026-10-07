@@ -28,7 +28,7 @@ Real spike: at `2026-10-07T20:03:26Z`, isolated official app-server `account/log
 
 1. Retain stable VPS `urn:uuid` host ID.
 2. Fresh state, OIDC nonce, PKCE S256 per attempt.
-3. Authorize endpoint `https://auth.openai.com/api/accounts/authorize` with initial `dynamic_agent_client`, consistent app name `smaartex_code`, direct-plan scopes, resource, and exact loopback callback.
+3. Authorize endpoint `https://auth.openai.com/api/accounts/authorize` with initial `dynamic_agent_client`, consistent app name `smaartex-code`, direct-plan scopes, resource, and exact loopback callback.
 4. `http://127.0.0.1:1455/auth/callback` reaches the VPS only through SSH `-L 1455:127.0.0.1:1455`. Only host loopback should publish the listener.
 5. Exchange code at `/api/accounts/oauth/token` with **issued** client ID and exact callback/resource.
 6. Validate JWT RS256 signature against same-origin JWKS; issuer, audience, expiry, nonce, subject and granted direct-inference scopes.

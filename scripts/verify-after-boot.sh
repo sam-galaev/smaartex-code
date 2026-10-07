@@ -54,7 +54,7 @@ if workspace_root.exists():
   workspaces.append({'workspaceId':entry.name,'directories':present,'sessionFileCount':sessions})
 users=data/'users';git_dirs=sum(1 for p in users.glob('*/git') if p.is_dir() and not p.is_symlink()) if users.exists() else 0
 sql="SELECT json_build_object('users', (SELECT count(*) FROM users), 'workspaces', (SELECT count(*) FROM workspaces), 'codexThreads', (SELECT count(*) FROM codex_threads));"
-db_code,db_out=run([str(root/'scripts/compose.sh'),'exec','-T','postgres','psql','-U','smaartex_code','-d','smaartex_code','-Atc',sql])
+db_code,db_out=run([str(root/'scripts/compose.sh'),'exec','-T','postgres','psql','-U','smaartex-code','-d','smaartex-code','-Atc',sql])
 try:db_counts=json.loads(db_out) if db_code==0 else None
 except ValueError:db_counts=None
 registry=data/'manager/registry.json'

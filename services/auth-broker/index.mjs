@@ -18,7 +18,7 @@ const ISSUER = 'https://auth.openai.com';
 const RESOURCE = 'https://api.openai.com/v1';
 const TOKEN_ENDPOINT = `${ISSUER}/api/accounts/oauth/token`;
 const SCOPES = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
-const APP_NAME = 'smaartex_code';
+const APP_NAME = 'smaartex-code';
 const adminKey = (await fs.readFile(process.env.BROKER_KEY_FILE || '/run/secrets/broker_key','utf8')).trim();
 if(adminKey.length < 32) throw new Error('Broker admin key too short');
 const vault = new Vault(DIR, process.env.VAULT_KEY_FILE || '/run/secrets/vault_key');
@@ -166,7 +166,7 @@ http.createServer(async(req,res)=>{
       const checked=validateResponseRequest(await body(req));outgoing=JSON.stringify(checked.body);lastAudit={checkedAt:new Date().toISOString(),toolNames:checked.toolNames,passed:true};
     }
     const current=await refresh();
-    const headers={'Authorization':`Bearer ${current.access_token}`,'Accept':req.method==='POST'?'text/event-stream':'application/json','Content-Type':'application/json','User-Agent':'smaartex_code/1.0.0','originator':APP_NAME};
+    const headers={'Authorization':`Bearer ${current.access_token}`,'Accept':req.method==='POST'?'text/event-stream':'application/json','Content-Type':'application/json','User-Agent':'smaartex-code/1.0.0','originator':APP_NAME};
     const upstream=await fetch(RESOURCE+pathOnly.slice(3),{method:req.method,headers,body:outgoing,redirect:'error',signal:abort.signal});
     if(upstream.status===401){state='reconnect_required';lastError='upstream_unauthorized';}
     else if(upstream.status===429){state='rate_limited';lastError='chatgpt_usage_limit';const retry=upstream.headers.get('retry-after');const delay=retry&&Number.isFinite(Number(retry))?Number(retry)*1000:retry?Date.parse(retry)-Date.now():60000;rateLimitUntil=Date.now()+Math.max(1000,Number.isFinite(delay)?delay:60000);}
