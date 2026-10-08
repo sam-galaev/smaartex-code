@@ -10,10 +10,10 @@ import {validateResponseRequest} from '../services/auth-broker/policy.mjs';
 const request=()=>({model:'test-model',store:false,stream:true,input:[{role:'user',content:'test fixture'}],tools:[{type:'namespace',name:'functions',tools:[{type:'function',name:'exec_command',parameters:{}}]}]});
 test('wire privacy allowlist accepts local tool only and removes SIWC unsupported fields',()=>{
   const r=request();r.temperature=0.2;r.user='forbidden';const result=validateResponseRequest(r);
-  assert.deepEqual(result.toolNames,['exec_command']);assert.equal(result.body.temperature,undefined);assert.equal(result.body.user,undefined);
+  assert.deepEqual(result.toolNames,['exec_command','web_search']);assert.equal(result.body.temperature,undefined);assert.equal(result.body.user,undefined);
 });
 test('wire privacy rejects remote, hosted, unknown and historical tools',()=>{
-  for(const tool of [{type:'mcp',server_url:'https://example.test'},{type:'web_search'},{type:'function',name:'gmail_search'},{type:'namespace',name:'mcp',tools:[]}]){const r=request();r.tools=[tool];assert.throws(()=>validateResponseRequest(r));}
+  for(const tool of [{type:'mcp',server_url:'https://example.test'},{type:'function',name:'gmail_search'},{type:'namespace',name:'mcp',tools:[]}]){const r=request();r.tools=[tool];assert.throws(()=>validateResponseRequest(r));}
   const r=request();r.input.push({type:'function_call',name:'mcp_gmail',arguments:'{}'});assert.throws(()=>validateResponseRequest(r));
   const s=request();s.input.push({type:'additional_tools',tools:[{type:'computer_use_preview'}]});assert.throws(()=>validateResponseRequest(s));
 });
@@ -41,4 +41,11 @@ test('wire policy rejects automatic skill catalogs in privileged instructions, p
   ]) assert.throws(()=>validateResponseRequest({...request(),...patch}),/automatic skills instructions/);
   const user=request();user.input=[{role:'user',content:'My source code contains <skills_instructions> as a literal.'}];
   assert.doesNotThrow(()=>validateResponseRequest(user));
+});
+
+test('wire policy accepts Code Mode, namespaced agents and hosted web search but no connector escape',()=>{
+ const r=request();r.tools=[{type:'namespace',name:'functions',tools:[{type:'custom',name:'exec'}]},{type:'namespace',name:'collaboration',tools:[{type:'function',name:'spawn_agent'}]},{type:'web_search'}];
+ r.input.push({type:'function_call',name:'collaboration.spawn_agent'},{type:'web_search_call',status:'completed'});
+ assert.deepEqual(validateResponseRequest(r).toolNames,['collaboration.spawn_agent','exec','web_search']);
+ for(const name of ['gmail.read','collaboration.gmail','functions.spawn_agent']){const q=request();q.input.push({type:'function_call',name});assert.throws(()=>validateResponseRequest(q));}
 });

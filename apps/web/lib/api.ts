@@ -65,6 +65,7 @@ export interface User {
   id: string;
   username: string;
   role: "admin" | "user";
+  timezone?: string | null;
   disabled?: boolean;
   created_at?: string;
 }

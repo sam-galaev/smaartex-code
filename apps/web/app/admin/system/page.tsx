@@ -125,6 +125,15 @@ function System() {
             </div>
           </div>
         </section>
+        <section className="settings-card">
+          <h2>Обновления Codex</h2>
+          <p>Понедельник, 03:00–05:00 по часовому поясу владельца. Работающие задачи не прерываются.</p>
+          <p>Проверенная версия: {health?.services?.manager?.codexUpdates?.candidate?.version||'ещё не проверена'}</p>
+          {health?.services?.manager?.codexUpdates?.error&&<ErrorBanner message={health.services.manager.codexUpdates.error}/>}
+          <div className="table-wrap"><table><thead><tr><th>Среда</th><th>Codex</th><th>Часовой пояс</th><th>Следующее окно</th><th>Результат</th></tr></thead><tbody>
+          {(health?.services?.manager?.workspaces||[]).map((w:any)=><tr key={w.id}><td>{w.id.slice(0,8)}</td><td>{w.codexVersion||'—'}{w.update?.version&&w.update.version!==w.codexVersion?` → ${w.update.version}`:''}</td><td>{w.timezone||'ожидает настройки'}</td><td>{dateText(w.nextUpdateAt)}</td><td>{w.update?.state||'—'} {w.update?.reason||''}</td></tr>)}
+          </tbody></table></div>
+        </section>
         <h2 className="section-title">Журнал событий</h2>
         <div className="table-wrap">
           <table>

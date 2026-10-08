@@ -1,0 +1,33 @@
+{
+  "date": "2026-10-08T12:41:06.340Z",
+  "results": [
+    {
+      "model": "gpt-6.1-sol",
+      "localExecution": true,
+      "subagent": true,
+      "webSearch": true
+    }
+  ],
+  "models": [
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5"
+  ],
+  "version": "0.161.0",
+  "turn": {
+    "status": "completed",
+    "error": null,
+    "itemTypes": [
+      "userMessage",
+      "agentMessage",
+      "subAgentActivity",
+      "commandExecution",
+      "webSearch"
+    ]
+  }
+}

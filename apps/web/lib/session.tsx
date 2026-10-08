@@ -49,6 +49,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("smaartex:unauthorized", expired);
     return () => window.removeEventListener("smaartex:unauthorized", expired);
   }, [refresh]);
+  useEffect(() => {
+    if (!user || user.timezone) return;
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (timezone) void api("/api/me", {method:"PATCH", body:JSON.stringify({timezone,onlyIfUnset:true})})
+      .then(d=>setUser(d.user)).catch(()=>{});
+  }, [user]);
   async function logout() {
     await post("/api/auth/logout");
     setUser(null);

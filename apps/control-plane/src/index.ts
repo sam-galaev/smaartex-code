@@ -6,6 +6,7 @@ import argon2 from 'argon2';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import os from 'node:os';
+import {validTimezone} from '../../../packages/shared/update-window.ts';
 import WebSocket from 'ws';
 import {z} from 'zod';
 import {pool,migrate} from '../../../packages/db/index.ts';
@@ -36,7 +37,7 @@ const m=async(path:string,method='GET',body?:unknown)=>{const result=await upstr
 const b=(path:string,method='GET',body?:unknown)=>upstream(broker,brokerKey,path,method,body);
 async function session(req:any){
  const token=req.cookies[cookieName];if(typeof token!=='string'||token.length>128)fault(401,'Требуется вход');
- const {rows}=await pool.query('SELECT s.id AS session_id,s.csrf_token,u.id,u.username,u.role FROM user_sessions s JOIN users u ON s.user_id=u.id WHERE s.id=$1 AND s.expires_at>now() AND NOT u.disabled',[hash(token)]);
+ const {rows}=await pool.query('SELECT s.id AS session_id,s.csrf_token,u.id,u.username,u.role,u.timezone FROM user_sessions s JOIN users u ON s.user_id=u.id WHERE s.id=$1 AND s.expires_at>now() AND NOT u.disabled',[hash(token)]);
  if(!rows.length)fault(401,'Сессия истекла');return rows[0];
 }
 function originCheck(req:any){if(req.headers.origin!==origin)fault(403,'Недопустимый источник запроса');}
@@ -48,7 +49,7 @@ async function owned(req:any,deleted=false){
 }
 async function touch(id:string){await pool.query('UPDATE workspaces SET last_active_at=now() WHERE id=$1',[id]);}
 async function thread(req:any){const w=await owned(req);const id=uuid.parse(req.params.threadId);const {rows}=await pool.query('SELECT * FROM codex_threads WHERE id=$1 AND workspace_id=$2 AND NOT archived',[id,w.id]);if(!rows.length)fault(404,'Сессия Codex не найдена');return {w,t:rows[0]};}
-function publicUser(u:any){return {id:u.id,username:u.username,role:u.role};}
+function publicUser(u:any){return {id:u.id,username:u.username,role:u.role,timezone:u.timezone||null};}
 app.addHook('onSend',async(req,reply,payload)=>{reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');return payload;});
 app.setErrorHandler((e:any,req,reply)=>{const status=e instanceof z.ZodError?400:(e.statusCode||500);reply.code(status).send({error:status===500?'Внутренняя ошибка сервиса':e instanceof z.ZodError?'Некорректные параметры запроса':e.message});});
 app.get('/healthz',async()=>{await pool.query('SELECT 1');return {status:'ok'};});
@@ -63,6 +64,13 @@ app.post('/api/auth/login',{config:{rateLimit:{max:60,timeWindow:'15 minutes'}}}
 app.register(async api=>{
  api.addHook('preHandler',auth);
  api.get('/api/me',async(req:any)=>({user:publicUser(req.user),csrfToken:req.user.csrf_token}));
+ api.patch('/api/me',async(req:any)=>{
+  const {timezone,onlyIfUnset}=z.object({timezone:z.string().max(100),onlyIfUnset:z.boolean().optional()}).parse(req.body);
+  if(!validTimezone(timezone))fault(400,'Неизвестный часовой пояс IANA');
+  const {rows}=await pool.query('UPDATE users SET timezone=CASE WHEN $3 AND timezone IS NOT NULL THEN timezone ELSE $1 END,updated_at=now() WHERE id=$2 RETURNING *',[timezone,req.user.id,!!onlyIfUnset]);
+  await m('/runtime/update-timezones','PUT',{users:[{id:req.user.id,timezone:rows[0].timezone}]});
+  return {user:publicUser(rows[0])};
+ });
  api.post('/api/auth/logout',async(req:any,reply)=>{await pool.query('DELETE FROM user_sessions WHERE id=$1',[req.user.session_id]);for(const ws of sockets.get(req.user.session_id)||[])ws.close(1008,'Logged out');reply.clearCookie(cookieName,{path:'/',secure});return {ok:true};});
  api.put('/api/me/password',async(req:any)=>{const input=z.object({currentPassword:z.string(),password}).parse(req.body);const {rows}=await pool.query('SELECT password_hash FROM users WHERE id=$1',[req.user.id]);if(!await argon2.verify(rows[0].password_hash,input.currentPassword))fault(403,'Неверный текущий пароль');await pool.query('UPDATE users SET password_hash=$1,updated_at=now() WHERE id=$2',[await argon2.hash(input.password,{type:argon2.argon2id,memoryCost:65536,timeCost:3}),req.user.id]);await pool.query('DELETE FROM user_sessions WHERE user_id=$1 AND id<>$2',[req.user.id,req.user.session_id]);await audit(req.user.id,'auth.password_changed');return {ok:true};});
  api.get('/api/workspaces',async(req:any)=>{const {rows}=await pool.query('SELECT * FROM workspaces WHERE owner_user_id=$1 ORDER BY created_at DESC',[req.user.id]);return {workspaces:rows};});
@@ -87,16 +95,16 @@ app.register(async api=>{
  api.get('/api/workspaces/:id/policy',async(req:any)=>{const w=await owned(req);return m(`/workspaces/${w.id}/policy`);});
  api.post('/api/workspaces/:id/policy',async(req:any)=>{const w=await owned(req);const {digest}=z.object({digest:z.string().min(1).max(128)}).parse(req.body);const r=await m(`/workspaces/${w.id}/policy/approve`,'POST',{digest});await audit(req.user.id,'workspace.instructions_reviewed',w.id,{digest});return r;});
  api.post('/api/workspaces/:id/codex/respond',async(req:any)=>{const w=await owned(req);const v=z.object({requestId:z.union([z.string().max(100),z.number().int()]),answers:z.record(z.string().max(100),z.object({answers:z.array(z.string().max(10000)).max(20)}))}).parse(req.body);return m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'runtime/respond',params:v});});
- api.get('/api/workspaces/:id/codex/models',async(req:any)=>{const w=await owned(req);const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'model/list',params:{}});return {models:r.data||r.models||r.result?.data||[]};});
+ api.get('/api/workspaces/:id/codex/models',async(req:any)=>{const w=await owned(req);const account=await b('/status');const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'model/list',params:{}});return {models:r.data||[],catalogIdentity:account.catalogIdentity,codexVersion:r.codexVersion,updatedAt:r.updatedAt,stale:!!r.stale};});
  api.get('/api/workspaces/:id/codex/threads',async(req:any)=>{const w=await owned(req);const {rows}=await pool.query('SELECT * FROM codex_threads WHERE workspace_id=$1 AND NOT archived ORDER BY last_used_at DESC',[w.id]);return {threads:rows};});
  api.post('/api/workspaces/:id/codex/threads',async(req:any)=>{const w=await owned(req);const input=z.object({title:z.string().max(100).default('Новая сессия'),model:z.string().max(100).optional()}).parse(req.body);const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/start',params:{...(input.model?{model:input.model}:{})}});const t=r.thread||r.result?.thread;if(!t?.id)fault(502,'Codex не вернул сессию');const id=randomUUID();const {rows}=await pool.query('INSERT INTO codex_threads(id,workspace_id,codex_thread_id,title,model) VALUES($1,$2,$3,$4,$5) RETURNING *',[id,w.id,t.id,input.title,r.model||input.model||null]);await touch(w.id);return {thread:rows[0]};});
  api.get('/api/workspaces/:id/codex/threads/:threadId',async(req:any)=>{const {w,t}=await thread(req);const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/read',params:{threadId:t.codex_thread_id,includeTurns:true}});return {thread:{...t,...(r.thread||r.result?.thread||{}),id:t.id,codex_thread_id:t.codex_thread_id}};});
  api.delete('/api/workspaces/:id/codex/threads/:threadId',async(req:any)=>{const {w,t}=await thread(req);await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/archive',params:{threadId:t.codex_thread_id}});await pool.query('UPDATE codex_threads SET archived=true WHERE id=$1',[t.id]);return {ok:true};});
  api.post('/api/workspaces/:id/codex/threads/:threadId/turn',async(req:any)=>{
- const {w,t}=await thread(req);const v=z.object({text:z.string().trim().min(1).max(100000),requestId:uuid,model:z.string().max(100).optional()}).parse(req.body);const st=await b('/status');if(st.status!=='connected'){const messages:Record<string,string>={rate_limited:'Достигнут лимит частоты ChatGPT. Повторите позже; данные сохранены.',usage_limit:'Исчерпан общий лимит плана ChatGPT. Дождитесь его восстановления.',refreshing:'ChatGPT обновляет авторизацию. Повторите через несколько секунд.',reconnect_required:'Сессия ChatGPT отозвана или истекла. Администратору нужно повторно подключить аккаунт.',disconnected:'ChatGPT не подключён: откройте Администрирование → ChatGPT'};fault(st.status==='rate_limited'||st.status==='usage_limit'?429:409,messages[st.status]||st.message||'ChatGPT пока недоступен');}
+ const {w,t}=await thread(req);const v=z.object({text:z.string().trim().min(1).max(100000),requestId:uuid,model:z.string().max(100).optional(),effort:z.enum(['low','medium','high','xhigh','max','ultra']).optional()}).parse(req.body);const st=await b('/status');if(st.status!=='connected'){const messages:Record<string,string>={rate_limited:'Достигнут лимит частоты ChatGPT. Повторите позже; данные сохранены.',usage_limit:'Исчерпан общий лимит плана ChatGPT. Дождитесь его восстановления.',refreshing:'ChatGPT обновляет авторизацию. Повторите через несколько секунд.',reconnect_required:'Сессия ChatGPT отозвана или истекла. Администратору нужно повторно подключить аккаунт.',disconnected:'ChatGPT не подключён: откройте Администрирование → ChatGPT'};fault(st.status==='rate_limited'||st.status==='usage_limit'?429:409,messages[st.status]||st.message||'ChatGPT пока недоступен');}
  const result=await pool.query("INSERT INTO turn_requests(workspace_id,request_id,thread_id,status) VALUES($1,$2,$3,'starting') ON CONFLICT DO NOTHING RETURNING *",[w.id,v.requestId,t.id]);
  if(!result.rows.length){const {rows}=await pool.query('SELECT * FROM turn_requests WHERE workspace_id=$1 AND request_id=$2',[w.id,v.requestId]);if(rows[0].thread_id!==t.id)fault(409,'Request ID уже использован');if(rows[0].response)return rows[0].response;fault(409,'Запрос уже принят. Обновите историю сессии.');}
- try{await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/resume',params:{threadId:t.codex_thread_id}});const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'turn/start',params:{threadId:t.codex_thread_id,input:[{type:'text',text:v.text,text_elements:[]}],...(v.model?{model:v.model}:{})}});await pool.query("UPDATE turn_requests SET status='accepted',response=$1 WHERE workspace_id=$2 AND request_id=$3",[r,w.id,v.requestId]);await touch(w.id);await pool.query('UPDATE codex_threads SET last_used_at=now(),model=COALESCE($2,model) WHERE id=$1',[t.id,r.model||null]);return r;}catch(e){await pool.query("UPDATE turn_requests SET status='failed' WHERE workspace_id=$1 AND request_id=$2",[w.id,v.requestId]);throw e;}
+ try{await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/resume',params:{threadId:t.codex_thread_id}});const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'turn/start',params:{threadId:t.codex_thread_id,input:[{type:'text',text:v.text,text_elements:[]}],...(v.model?{model:v.model}:{}),...(v.effort?{effort:v.effort}:{})}});await pool.query("UPDATE turn_requests SET status='accepted',response=$1 WHERE workspace_id=$2 AND request_id=$3",[r,w.id,v.requestId]);await touch(w.id);await pool.query('UPDATE codex_threads SET last_used_at=now(),model=COALESCE($2,model) WHERE id=$1',[t.id,r.model||null]);return r;}catch(e){await pool.query("UPDATE turn_requests SET status='failed' WHERE workspace_id=$1 AND request_id=$2",[w.id,v.requestId]);throw e;}
  });
  api.post('/api/workspaces/:id/codex/threads/:threadId/interrupt',async(req:any)=>{const {w,t}=await thread(req);const {turnId}=z.object({turnId:z.string().max(100)}).parse(req.body);return m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'turn/interrupt',params:{threadId:t.codex_thread_id,turnId}});});
  api.post('/api/workspaces/:id/preview-ticket',async(req:any)=>{const w=await owned(req);await m(`/workspaces/${w.id}/preview-target`,'POST',{port:w.preview_port,target:w.preview_target});const ticket=randomBytes(32).toString('base64url');await pool.query("INSERT INTO preview_tickets(token_hash,workspace_id,user_id,session_id,expires_at) VALUES($1,$2,$3,$4,now()+interval '60 seconds')",[hash(ticket),w.id,req.user.id,req.user.session_id]);const previewUrl=new URL(previewOrigin);previewUrl.hostname=`${w.id}.${previewUrl.hostname}`;return {url:`${previewUrl.origin}/p/${w.id}/?ticket=${encodeURIComponent(ticket)}`};});
@@ -107,6 +115,11 @@ app.register(async api=>{
  for(const action of ['connect','cancel','disconnect','connect-siwc']as const)api.post(`/api/admin/openai/${action}`,async(req:any)=>{admin(req);const input=action==='connect'?z.object({mode:z.enum(['device','siwc']).optional()}).parse(req.body||{}):{};const r=await b(action==='connect-siwc'?'/connect':`/${action}`,'POST',action==='connect-siwc'?{mode:'siwc'}:input);await audit(req.user.id,`openai.${action}`);return r;});
  api.get('/api/admin/system/health',async(req:any)=>{admin(req);const values=await Promise.allSettled([m('/health'),b('/status')]);return {services:{database:'ok',manager:values[0].status==='fulfilled'?values[0].value:{status:'unavailable'},chatgpt:values[1].status==='fulfilled'?values[1].value:{status:'unavailable'}},resources:{load:os.loadavg(),totalMemory:os.totalmem(),freeMemory:os.freemem(),uptime:os.uptime()},limits:{maxRunningWorkspaces:Number(process.env.MAX_RUNNING_WORKSPACES||2),idleMinutes:Number(process.env.WORKSPACE_IDLE_MINUTES||30)},access:{origin,previewOrigin,secure}};});
  api.get('/api/admin/system/logs',async(req:any)=>{admin(req);const {rows}=await pool.query('SELECT a.*,u.username FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id ORDER BY created_at DESC LIMIT 200');return {events:rows};});
+});
+app.get('/internal/codex-update-schedule',async(req:any)=>{
+ if(!equal(req.headers.authorization,`Bearer ${managerKey}`))fault(403,'Forbidden');
+ const {rows}=await pool.query('SELECT id,timezone FROM users WHERE NOT disabled');
+ return {users:rows};
 });
 app.post('/internal/preview/validate',async(req:any)=>{
  if(!equal(req.headers.authorization,`Bearer ${managerKey}`))fault(403,'Forbidden');

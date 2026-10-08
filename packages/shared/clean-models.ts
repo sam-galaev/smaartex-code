@@ -1,36 +1,23 @@
-// Verified against the unmodified Codex 0.161.0 request builder. A new model
-// needs a captured tool/instruction audit before it can enter this list.
-export const cleanModelPreference = ['gpt-5.5', 'gpt-5.4'] as const;
-
-export type CatalogModel = { id: string; model: string; isDefault?: boolean; [key: string]: unknown };
-
-function refused(message: string): never {
-  throw Object.assign(new Error(message), { statusCode: 409 });
+// The official runtime catalog is the source of model IDs and capabilities.
+export type CatalogModel = { id: string; model: string; isDefault?: boolean; hidden?: boolean; supportedReasoningEfforts?: {reasoningEffort:string;description?:string}[]; defaultReasoningEffort?:string; [key: string]: unknown };
+function refused(message:string):never { throw Object.assign(new Error(message),{statusCode:409}); }
+export function cleanModelCatalog(nativeModels:CatalogModel[]):CatalogModel[] {
+  const seen=new Set<string>();
+  return nativeModels.filter(m=>typeof m.id==='string'&&typeof m.model==='string'&&m.model.length>0&&!m.hidden&&!seen.has(m.model)&&(seen.add(m.model),true)).map(m=>({...m}));
 }
-
-export function cleanModelCatalog(nativeModels: CatalogModel[]): CatalogModel[] {
-  const available = cleanModelPreference.flatMap(model => {
-    const native = nativeModels.find(entry => entry.model === model && typeof entry.id === 'string');
-    return native ? [{ ...native }] : [];
-  });
-  return available.map((entry, index) => ({ ...entry, isDefault: index === 0 }));
+export function requireVerifiedThreadModel(previous:unknown):string {
+  if(typeof previous!=='string'||!previous) refused('This session has no saved model. Create a new session; existing history is preserved.');
+  return previous;
 }
-
-export function requireVerifiedThreadModel(previous: unknown): string {
-  if (typeof previous !== 'string' || !cleanModelPreference.some(model => model === previous)) {
-    refused('This session has no verified clean-mode model. Create a new Codex session with GPT-5.5 or GPT-5.4; existing history is preserved.');
-  }
-  return previous as string;
+export function selectCleanModel(catalog:CatalogModel[],requested?:unknown):string {
+  if(!catalog.length)refused('No models are currently available. Check the ChatGPT connection.');
+  if(requested===undefined)return (catalog.find(m=>m.isDefault)||catalog[0]).model;
+  const selected=typeof requested==='string'?catalog.find(m=>m.model===requested||m.id===requested):undefined;
+  if(!selected)refused('This model is no longer available. Select an available model before sending the next request; history is preserved.');
+  return selected.model;
 }
-
-export function selectCleanModel(catalog: CatalogModel[], requested?: unknown): string {
-  if (!catalog.length) refused('No verified clean-mode model is available in the Codex catalog. GPT-5.5 or GPT-5.4 is required.');
-  if (requested === undefined) return catalog[0].model;
-  const selected = typeof requested === 'string'
-    ? catalog.find(entry => entry.model === requested || entry.id === requested)
-    : undefined;
-  if (!selected || !cleanModelPreference.some(model => model === selected.model)) {
-    refused('Requested model is unavailable or has not passed the clean-mode tool audit. Select GPT-5.5 or GPT-5.4 from the model list.');
-  }
-  return selected!.model;
+export function selectEffort(model:CatalogModel,requested:unknown):string|undefined {
+  if(requested===undefined)return model.defaultReasoningEffort;
+  if(typeof requested!=='string'||!model.supportedReasoningEfforts?.some(e=>e.reasoningEffort===requested))refused('Unsupported reasoning effort for the selected model.');
+  return requested;
 }

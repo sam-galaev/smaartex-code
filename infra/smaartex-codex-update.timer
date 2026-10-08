@@ -1,0 +1,7 @@
+[Unit]
+Description=Check each user's local weekly Codex update window
+[Timer]
+OnCalendar=*-*-* *:00/15:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target

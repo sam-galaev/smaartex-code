@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import type Docker from 'dockerode';
 import type { WebSocket } from 'ws';
 
-const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','multi_agent','multi_agent_v2','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','code_mode','code_mode_host','code_mode_only','artifact','realtime_conversation'];
+const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','artifact','realtime_conversation'];
 
 export class CodexBridge {
   docker: Docker;
@@ -14,6 +14,9 @@ export class CodexBridge {
   sequence=0;
   nextId=1;
   busy=false;
+  activeTurns=new Set<string>();
+  activeChildren=new Set<string>();
+  version="";
   ready=false;
   closed=false;
   peers=new Set<WebSocket>();
@@ -29,7 +32,7 @@ export class CodexBridge {
   async start(allowInstructions:boolean) {
     const args=['codex','app-server','--strict-config','--listen','stdio://'];
     if(allowInstructions) args.push('-c','project_doc_max_bytes=32768');
-    const exec=await this.container.exec({Cmd:args,AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
+    const exec=await this.container.exec({Cmd:['sh','-ec','mkdir -p /home/dev/.codex; cmp -s /etc/codex/config.toml /home/dev/.codex/config.toml || cp --remove-destination /etc/codex/config.toml /home/dev/.codex/config.toml; exec "$@"','codex',...args],AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
     this.stream=await exec.start({hijack:true,stdin:true});
     const out=new PassThrough(), err=new PassThrough();
     this.docker.modem.demuxStream(this.stream,out,err);
@@ -72,8 +75,14 @@ export class CodexBridge {
       this.stream.write(JSON.stringify({id:message.id,error:{code:-32601,message:'Server requests prohibited by runtime policy'}})+'\n');
       return;
     }
-    if(message.method==='turn/started') {this.busy=true;if(message.params?.threadId)this.freshThreads.delete(message.params.threadId);}
-    if(message.method==='turn/completed') {this.busy=false;this.questions.clear();this.events=this.events.filter(x=>x.method!=='runtime/requestUserInput');}
+    if(message.method==='turn/started') {this.activeTurns.add(message.params?.turn?.id||message.params?.threadId);this.busy=true;if(message.params?.threadId)this.freshThreads.delete(message.params.threadId);}
+    if(message.method==='turn/completed') {this.activeTurns.delete(message.params?.turn?.id||message.params?.threadId);this.busy=this.activeTurns.size>0||this.activeChildren.size>0;this.questions.clear();this.events=this.events.filter(x=>x.method!=='runtime/requestUserInput');}
+    const item=message.params?.item;
+    if((message.method==='item/started'||message.method==='item/completed')&&item?.type==='subAgentActivity'){
+      if(item.kind==='started')this.activeChildren.add(item.agentThreadId);
+      if(item.kind==='completed'||item.kind==='interrupted')this.activeChildren.delete(item.agentThreadId);
+      this.busy=this.activeTurns.size>0||this.activeChildren.size>0;
+    }
     if(message.method==='thread/started' && message.params?.thread?.id) void this.onThread(message.params.thread.id).catch(()=>this.close());
     // Account/config/analytics notifications are not a browser-facing channel.
     if(!/^(thread\/|turn\/|item\/|error$)/.test(message.method||''))return;
@@ -107,10 +116,10 @@ export class CodexBridge {
   async audit() {
     const effective=await this.call('config/read',{cwd:'/workspace',includeLayers:false});
     const config=effective.config;
-    if(!config || config.web_search!=='disabled' || config.memories?.use_memories!==false || config.memories?.generate_memories!==false)throw new Error('Privacy policy violation: effective memory/search configuration');
+    if(!config || !['live','cached'].includes(config.web_search) || config.memories?.use_memories!==false || config.memories?.generate_memories!==false)throw new Error('Privacy policy violation: effective memory/search configuration');
     // Model metadata can enable V2 agents even with both multi-agent features off.
     // app-server's HostSkillProvider also bypasses skip_host_skill_discovery.
-    if(config.agents?.enabled!==false || config.skills?.include_instructions!==false || config.skills?.bundled?.enabled!==false)throw new Error('Privacy policy violation: effective agent/skill configuration');
+    if(config.agents?.enabled!==true || config.agents?.max_concurrent_threads_per_session!==4 || config.agents?.max_depth!==1 || config.skills?.include_instructions!==false || config.skills?.bundled?.enabled!==false)throw new Error('Privacy policy violation: effective agent/skill configuration');
     for(const name of prohibited)if(config.features?.[name]!==false)throw new Error('Privacy policy violation: unsupported feature '+name);
     if(config.features?.skip_host_skill_discovery!==true)throw new Error('Privacy policy violation: host skills');
     if(Object.keys(config.mcp_servers||{}).length)throw new Error('Privacy policy violation: MCP configuration');
@@ -121,9 +130,10 @@ export class CodexBridge {
     const requirements=await this.call('configRequirements/read',{});
     if(!requirements.requirements)throw new Error('Privacy policy violation: missing enforced requirements');
     const enforced=requirements.requirements;
-    if(enforced.allowBrowserAndComputerUse!==false||enforced.allowAppshots!==false||enforced.allowRemoteControl!==false||enforced.modelProvider!=='smaartex_chatgpt'||enforced.allowedWebSearchModes?.join(',')!=='disabled')throw new Error('Privacy policy violation: enforced capabilities');
+    if(enforced.allowBrowserAndComputerUse!==false||enforced.allowAppshots!==false||enforced.allowRemoteControl!==false||enforced.modelProvider!=='smaartex_chatgpt'||!enforced.allowedWebSearchModes?.includes('live'))throw new Error('Privacy policy violation: enforced capabilities');
     const effectiveFeatures=await this.call('experimentalFeature/list',{limit:300});
     for(const name of prohibited){if(enforced.featureRequirements?.[name]!==false)throw new Error('Privacy policy violation: unmanaged feature '+name);const observed=effectiveFeatures.data?.find((x:any)=>x.name===name);if(!observed||observed.enabled!==false)throw new Error('Privacy policy violation: active or unknown feature '+name);}
+    for(const name of ['multi_agent','multi_agent_v2','code_mode','code_mode_host','code_mode_only'])if(config.features?.[name]!==true||enforced.featureRequirements?.[name]!==true||effectiveFeatures.data?.find((x:any)=>x.name===name)?.enabled!==true)throw new Error('Runtime capability unavailable: '+name);
     if(effectiveFeatures.data?.find((x:any)=>x.name==='skip_host_skill_discovery')?.enabled!==true)throw new Error('Privacy policy violation: skill discovery active');
     return {verified:true,forbiddenFeatures:prohibited.length,mcpServers:0,enabledSkills:0};
   }
@@ -143,7 +153,7 @@ export class CodexBridge {
     peer.on('message',(raw)=>{try{const x=JSON.parse(raw.toString());if(x.type==='replay'&&Number.isSafeInteger(x.after))for(const e of this.events)if(e.sequence>x.after)peer.send(JSON.stringify(e));}catch{peer.close(1008);}});
   }
   close(code=1012,reason='Codex process restarted') {
-    if(this.closed)return;this.closed=true;this.ready=false;this.busy=false;
+    if(this.closed)return;this.closed=true;this.ready=false;this.busy=false;this.activeTurns.clear();this.activeChildren.clear();
     this.stream?.destroy();
     for(const waiter of this.pending.values()){clearTimeout(waiter.timer);waiter.reject(new Error('Codex process disconnected'));}this.pending.clear();
     for(const peer of this.peers)peer.close(code,reason);this.peers.clear();

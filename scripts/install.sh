@@ -38,7 +38,7 @@ if [ ! -x vendor/codex ]; then
  mv vendor/codex-x86_64-unknown-linux-musl vendor/codex
 fi
 printf '%s  %s\n' '9a820c17865fa825d04db416818679a9d63bd72e50835c396f496e5684626c9c' vendor/codex | sha256sum -c -
-docker build -t smaartex-workspace:0.161.0 -f docker/workspace/Dockerfile .
+docker build -t smaartex-workspace:0.161.0-capabilities-v1 -f docker/workspace/Dockerfile .
 scripts/compose.sh build
 scripts/compose.sh up -d
 install -m 0644 infra/smaartex-firewall.service /etc/systemd/system/
@@ -53,3 +53,7 @@ scripts/healthcheck.sh
 scripts/verify-after-boot.sh --baseline
 systemctl enable smaartex-verify-boot.service smaartex-reboot-acceptance.service
 echo 'Create administrator: /opt/smaartex-code/scripts/create-admin.sh'
+
+install -m 0644 infra/smaartex-codex-update.service infra/smaartex-codex-update.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now smaartex-codex-update.timer

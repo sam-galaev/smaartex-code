@@ -131,7 +131,10 @@ export function Modal({
   );
 }
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, logout } = useSession();
+  const { user, logout, refresh } = useSession();
+  const [timezoneOpen,setTimezoneOpen]=useState(false);
+  const [timezone,setTimezone]=useState("");
+  const [timezoneError,setTimezoneError]=useState("");
   const pathname = usePathname();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -208,6 +211,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               Личная платформа<small>Изолированные проекты</small>
             </div>
           </div>
+          <button className="text-button" onClick={()=>{setTimezone(user?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone);setTimezoneError('');setTimezoneOpen(true);}}>{user?.timezone||'Настроить часовой пояс'}</button>
           <div className="profile-row">
             <span className="avatar">{user?.username[0]?.toUpperCase()}</span>
             <span>
@@ -238,6 +242,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
       <main className="app-main">{children}</main>
+      {timezoneOpen && <Modal title="Часовой пояс" onClose={()=>setTimezoneOpen(false)}>
+        <ErrorBanner message={timezoneError}/>
+        <p>Codex обновляется по понедельникам с 03:00 до 05:00 вашего времени. Занятые среды остаются работать.</p>
+        <label>Часовой пояс IANA<input aria-label="Часовой пояс" value={timezone} onChange={e=>setTimezone(e.target.value)} list="timezones"/></label>
+        <datalist id="timezones">{Intl.supportedValuesOf('timeZone').map(z=><option key={z} value={z}/>)}</datalist>
+        <button className="button primary" onClick={()=>void api('/api/me',{method:'PATCH',body:JSON.stringify({timezone})}).then(async()=>{await refresh();setTimezoneOpen(false);}).catch(e=>setTimezoneError(errorText(e)))}>Сохранить</button>
+      </Modal>}
       {passwordOpen && (
         <Modal title="Изменить пароль" onClose={() => setPasswordOpen(false)}>
           <form onSubmit={changePassword}>

@@ -36,6 +36,10 @@ function itemText(item: any): string {
     return (item.summary || [])
       .map((s: any) => (typeof s === "string" ? s : s.text || ""))
       .join("\n");
+  if(item.type==='webSearch')return `Веб-поиск: ${item.query||item.action?.query||item.status||'поиск'}`;
+  if(item.type==='subAgentActivity')return `Субагент ${item.agentPath}: ${({started:'запущен',interacted:'сообщение',interrupted:'остановлен',completed:'завершён'} as Record<string,string>)[item.kind]||item.kind}`;
+  if(item.type?.startsWith('collabAgent'))return `Субагенты: ${item.type.replace('collabAgent','')} · ${item.status||''}`;
+  if(item.type==='codeMode')return item.code||item.output||'Выполнение инструментов';
   return "";
 }
 function history(thread: any): Message[] {
@@ -72,6 +76,13 @@ export default function CodexPanel({
   const [messages, setMessages] = useState<Message[]>([]);
   const [models, setModels] = useState<any[]>([]);
   const [model, setModel] = useState("");
+  const [effort,setEffort]=useState("");
+  const [catalogInfo,setCatalogInfo]=useState<any>(null);
+  const catalogIdentity=useRef<string|null>(null);
+  const activeModel=models.find(m=>m.model===model||m.id===model);
+  const efforts=activeModel?.supportedReasoningEfforts||[];
+  const unavailable=!!model&&!activeModel;
+
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -122,23 +133,17 @@ export default function CodexPanel({
     void list();
     void refreshPolicy();
   }, [list, refreshPolicy]);
-  useEffect(() => {
-    if (!running) return;
-    void api(`${base}/codex/models`)
-      .then((d) => {
-        const m = d.models || d.data || [];
-        setModels(m);
-        setModel(
-          (old) =>
-            old ||
-            m.find((x: any) => x.isDefault)?.id ||
-            m[0]?.id ||
-            m[0]?.model ||
-            "",
-        );
-      })
-      .catch((e) => setError(errorText(e)));
-  }, [base, running]);
+  const refreshModels=useCallback(async()=>{
+    try{
+      const d=await api(`${base}/codex/models`);const m=d.models||[];
+      if(catalogIdentity.current&&catalogIdentity.current!==d.catalogIdentity){setModel('');setEffort('');}
+      catalogIdentity.current=d.catalogIdentity;setModels(m);setCatalogInfo(d);
+      setModel(old=>old||(m.find((x:any)=>x.isDefault)||m[0])?.model||'');
+    }catch(e){setCatalogInfo((old:any)=>({...old,stale:true}));setError(errorText(e));}
+  },[base]);
+  useEffect(()=>{setModels([]);setModel('');setCatalogInfo(null);setEffort('');},[base]);
+  useEffect(()=>{if(!running)return;void refreshModels();const timer=setInterval(()=>void refreshModels(),15*60*1000);return()=>clearInterval(timer);},[running,refreshModels]);
+  useEffect(()=>{setEffort(activeModel?.defaultReasoningEffort||'');},[model,activeModel?.defaultReasoningEffort]);
   useEffect(() => {
     if (!running) return;
     let disposed = false;
@@ -152,6 +157,7 @@ export default function CodexPanel({
         attempts = 0;
         seq.current = 0;
         setConnected(true);
+        void refreshModels();
         if (selectedRef.current)
           void read(selectedRef.current).catch((e) => setError(errorText(e)));
       };
@@ -292,6 +298,7 @@ export default function CodexPanel({
     return t;
   }
   async function send() {
+    if(unavailable||!activeModel){setError("Выберите доступную модель перед отправкой задачи.");return;}
     if (!prompt.trim() || busy || turn || !running) return;
     setBusy(true);
     setError("");
@@ -309,6 +316,7 @@ export default function CodexPanel({
         text,
         requestId,
         ...(model ? { model } : {}),
+        ...(effort ? {effort} : {}),
       });
       setPrompt("");
       setMessages((old) =>
@@ -620,16 +628,20 @@ export default function CodexPanel({
             onChange={(e) => setModel(e.target.value)}
             disabled={!!turn || models.length === 0}
           >
+            {unavailable&&<option value={model}>{model} — недоступна, выберите замену</option>}
             {models.length === 0 ? (
               <option value="">Модель: авто</option>
             ) : (
               models.map((m) => (
-                <option key={m.id || m.model} value={m.id || m.model}>
+                <option key={m.id || m.model} value={m.model || m.id}>
                   {m.displayName || m.display_name || m.id || m.model}
                 </option>
               ))
             )}
           </select>
+          {efforts.length>0&&<select aria-label="Уровень рассуждения" value={effort} onChange={e=>setEffort(e.target.value)} disabled={!!turn}>
+            {efforts.map((e:any)=><option key={e.reasoningEffort} value={e.reasoningEffort}>{e.reasoningEffort}</option>)}
+          </select>}
           {turn ? (
             <button
               aria-label="Остановить Codex"
@@ -642,7 +654,7 @@ export default function CodexPanel({
             <button
               aria-label="Отправить задачу"
               className="send-button"
-              disabled={busy || !prompt.trim() || !running}
+              disabled={busy || !prompt.trim() || !running || unavailable || !activeModel}
               onClick={() => void send()}
             >
               {busy ? (
@@ -655,6 +667,8 @@ export default function CodexPanel({
         </div>
       </div>
       <div className="composer-note">
+        {catalogInfo?.codexVersion&&`Codex ${catalogInfo.codexVersion} · `}
+        {catalogInfo?.stale?'Каталог временно устарел · ':''}
         Enter — отправить · Shift + Enter — новая строка
       </div>
       {review && (
@@ -664,8 +678,7 @@ export default function CodexPanel({
         >
           <p className="muted">
             Разрешение действует только для перечисленных файлов в этом проекте.
-            Плагины, MCP, hooks, память и внешние инструменты остаются
-            запрещены.
+            Личные интеграции, MCP, hooks и память ChatGPT остаются запрещены. Локальные инструменты, субагенты и веб-поиск разрешены.
           </p>
           {policyFiles.length === 0 ? (
             <p>Файлы инструкций не обнаружены.</p>

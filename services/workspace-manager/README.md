@@ -29,7 +29,7 @@ refuses binary and oversized files, writes by atomic replacement, and renames
 with Linux `renameat2(RENAME_NOREPLACE)`. Deleting a directory requires it to be
 empty. The editor never reads the host's filesystem.
 
-Codex's official pinned app-server uses stdio JSON-RPC. Only fixed thread,
+Codex's official versioned app-server uses stdio JSON-RPC. Only fixed thread,
 turn and model operations are available. The manager validates known thread IDs
 before RPC, checks the project review digest, and audits effective features,
 managed requirements and active MCP registrations before new work. Project
@@ -62,3 +62,11 @@ Authorization are removed before forwarding to project port 3000. Project
 Set-Cookie and CORS headers are suppressed, so application-specific cookie login
 inside development previews is intentionally unavailable. No project can change
 gateway authorization. Use the separate tab control for tunnel previews.
+
+## Runtime releases
+
+`model/list` is fully paginated; model IDs and reasoning efforts come from the runtime catalog. An immutable agent image is selected per workspace from `manager/codex-releases.json`. The image carries both config and managed requirements; the bridge restores the image configuration into the private home before startup.
+
+Authenticated `/runtime/update-timezones` and `/runtime/updates/apply` endpoints support the host updater. Apply is guarded by the local Monday 03:00–05:00 window, a workspace admission gate, in-flight request checks, active turns/children, terminals, and process checks. `bootstrap` skips only the calendar gate. Rollback journals in registry.json are recovered before accepting requests. Shell containers are preserved, and an initially stopped agent stays stopped.
+
+Enabled capabilities are Code Mode, local child agents (four total thread slots, one child depth), and web search through the broker. Personal memory, plugins, apps, MCP and browser/computer capabilities remain disabled and audited.

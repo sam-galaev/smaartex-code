@@ -1,6 +1,6 @@
-# Verified against official Codex rust-v0.161.0. Root-owned immutable boundary.
+# Root-owned workspace boundary; candidate releases must pass the runtime audit.
 model_provider = "smaartex_chatgpt"
-allowed_web_search_modes = ["disabled"]
+allowed_web_search_modes = ["disabled", "cached", "live"]
 allow_browser_and_computer_use = false
 allow_appshots = false
 allow_remote_control = false
@@ -29,8 +29,8 @@ browser_use_external = false
 browser_use_full_cdp_access = false
 in_app_browser = false
 computer_use = false
-multi_agent = false
-multi_agent_v2 = false
+multi_agent = true
+multi_agent_v2 = true
 goals = false
 image_generation = false
 skill_search = false
@@ -42,9 +42,9 @@ chronicle = false
 external_agent_memory_import = false
 workspace_dependencies = false
 standalone_web_search = false
-code_mode = false
-code_mode_host = false
-code_mode_only = false
+code_mode = true
+code_mode_host = true
+code_mode_only = true
 artifact = false
 realtime_conversation = false
 enable_request_compression = false

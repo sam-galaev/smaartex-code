@@ -9,7 +9,9 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs"
+    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs",
+    "test:runtime": "node --test tests/codex-runtime.test.mjs tests/privacy-codex.test.mjs",
+    "test:rollout": "node --test tests/updater-runtime.test.mjs"
   },
   "dependencies": {
     "fastify": "5.12.5",

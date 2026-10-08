@@ -1,8 +1,10 @@
 FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
 ARG CODEX_VERSION=0.161.0
+ARG CODEX_INTEGRITY
 ARG GH_VERSION=2.102.0
 ARG GH_SHA256=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip git openssh-client bash curl jq ripgrep build-essential ca-certificates tini procps && rm -rf /var/lib/apt/lists/* \
+    && if [ -n "$CODEX_INTEGRITY" ]; then test "$(npm view @openai/codex@${CODEX_VERSION} dist.integrity)" = "$CODEX_INTEGRITY"; fi \
     && npm install --global @openai/codex@${CODEX_VERSION} pnpm@10.32.1 \
     && groupmod -n dev node && usermod -l dev -d /home/dev node && mkdir -p /home/dev /workspace /etc/codex \
     && chown -R 1000:1000 /home/dev /workspace

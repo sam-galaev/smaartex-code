@@ -6,7 +6,7 @@ scripts/backup.sh
 node --test tests/broker.test.mjs tests/privacy-codex.test.mjs
 npm run typecheck
 npm --workspace apps/web run build
-docker build -t smaartex-workspace:0.161.0 -f docker/workspace/Dockerfile .
+docker build -t smaartex-workspace:0.161.0-capabilities-v1 -f docker/workspace/Dockerfile .
 node --test tests/codex-runtime.test.mjs
 scripts/compose.sh build
 IDS=$(docker ps -aq --filter label=smaartex.workspace)

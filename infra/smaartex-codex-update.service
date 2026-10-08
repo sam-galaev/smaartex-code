@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify and roll out stable Codex in local Monday windows
+After=docker.service smaartex.service
+Requires=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/smaartex-code
+ExecStart=/usr/bin/flock -n /srv/smaartex-code/manager/codex-update.lock /usr/local/bin/node --import tsx scripts/codex-updater.mjs
+TimeoutStartSec=45min
+Nice=10

@@ -1,3 +1,5 @@
+> Актуализация 2026-10-08: по прямому решению владельца разрешены Code Mode, локальные субагенты и веб-поиск. Прежние запреты этих трёх возможностей ниже заменены этим решением; запреты личной памяти, Apps/Plugins/MCP и browser/computer use сохраняются. Каталог моделей динамический. Обновления стабильного Codex — понедельник 03:00–05:00 по IANA-зоне владельца, только для свободных сред; детали и откат описаны в OPERATIONS.md.
+
 # SPEC.md — Smaartex Code: собственная браузерная среда для vibe coding на Codex
 
 > **Назначение:** передать этот файл Codex на чистом VPS **Ubuntu 26.04 LTS x86_64**, чтобы он самостоятельно спроектировал, написал, развернул и проверил систему.
@@ -25,7 +27,7 @@
 
 - Полноценный браузерный интерфейс для **vibe coding (вайб-кодинга)**: вход, список проектов, дерево файлов, редактор Monaco, терминал xterm.js, Codex-чат, список сессий, preview (когда создаётся веб-приложение).
 - Один **центральный** ChatGPT OAuth-сеанс: инициировать Sign in with Device Code, если доступность подтверждена; затем централизованно обновлять credentials.
-- **Отдельный `CODEX_HOME` на каждый workspace**, отдельный процесс `codex app-server`, независимые threads/history; пустой локальный профиль и жёсткий запрет личных ChatGPT memory/custom instructions, Apps/Plugins/MCP, hooks, browser/computer use, web search и фоновых воспоминаний — см. § 6A.
+- **Отдельный `CODEX_HOME` на каждый workspace**, отдельный процесс `codex app-server`, независимые threads/history; пустой локальный профиль и жёсткий запрет личных ChatGPT memory/custom instructions, Apps/Plugins/MCP, hooks, browser/computer use и фоновых воспоминаний — см. § 6A.
 - Независимые Git/GitHub identities и credentials **на каждого внутреннего пользователя**, возможность `git commit`, `git push`, `gh pr create`.
 - Docker-изоляция рабочих каталогов и процессов, отдельные ресурсы/лимиты, отсутствие Docker socket внутри user/agent containers.
 - Постоянное хранение файлов и чатов при остановке контейнера, перезапуске сервисов или reboot VPS.
@@ -349,17 +351,17 @@ ChatGPT OAuth-брокер ничего не должен знать о GitHub a
 - глобальные `AGENTS.md`, `AGENTS.override.md`, skills, hooks и конфигурации Codex с MacBook/основного компьютера;
 - историю других workspaces или собственные глобальные memory/goals Codex.
 
-**Единственный контекст, который должен получать Codex:** системные инструкции самой модели/Codex, текущий пользовательский prompt, видимые файлы и явно разрешённые инструкции **этого** локального проекта, а при `thread/resume` — история **только этого** Codex-thread. Внутренние системные/safety инструкции OpenAI не отключаются; слово «голый» относится к **личной памяти и сторонним интеграциям**, а не к системным защитам модели.
+**Единственный контекст, который должен получать Codex:** системные инструкции самой модели/Codex, текущий пользовательский prompt, видимые файлы и явно разрешённые инструкции **этого** локального проекта, а при `thread/resume` — история **только этого** Codex-thread, его явно запущенных локальных субагентов и результаты разрешённого веб-поиска. Внутренние системные/safety инструкции OpenAI не отключаются; слово «голый» относится к **личной памяти и сторонним интеграциям**, а не к системным защитам модели.
 
 Официальная документация Sign in with ChatGPT заявляет, что выдача доступа к ChatGPT-плану **не предоставляет приложению доступ к ChatGPT conversations или иному account context**. Поэтому не нужно выключать личную память/плагины в ChatGPT Settings и тем самым ломать их на iPhone/MacBook. **Однако это не является гарантией о любой будущей серверной реализации**: проверять фактический набор инструментов и контекст после каждого обновления Codex/OAuth. Самостоятельно «удалять память аккаунта» нельзя и не требуется.
 
 ### 6A.2 Строгий runtime policy: что разрешено и запрещено
 
-**Разрешено по умолчанию:** текстовое общение с Codex, reasoning/планирование, редактирование и генерация локального кода, чтение текущего project volume, terminal/shell commands внутри agent-container, сборка и тестирование, обычные `git`/`gh` операции **с отдельными GitHub credentials владельца workspace**, продолжение локального thread. Предпросмотр программы — отдельная функция **нашего браузерного UI**, не функция Codex Browser Use.
+**Разрешено по умолчанию:** текстовое общение с Codex, reasoning/планирование, редактирование и генерация локального кода, чтение текущего project volume, terminal/shell commands внутри agent-container, сборка и тестирование, обычные `git`/`gh` операции **с отдельными GitHub credentials владельца workspace**, продолжение локального thread, Code Mode, локальные субагенты и веб-поиск через SIWC broker. Предпросмотр программы — отдельная функция **нашего браузерного UI**, не функция Codex Browser Use.
 
-**Запрещено для Codex на VPS:** Apps/connectors, плагины всех типов, remote plugins, MCP/tool discovery, автоподключение навыков/интеграций, hooks, memories, persisted goals между сессиями, web search, браузерная автоматизация и управление чужим браузером, Computer Use, Appshots, image generation, личные облачные контексты/файлы/переписки, любые инструменты вне явно заданного allowlist.
+**Запрещено для Codex на VPS:** Apps/connectors, плагины всех типов, remote plugins, MCP/tool discovery, автоподключение навыков/интеграций, hooks, memories, persisted goals между сессиями, браузерная автоматизация и управление чужим браузером, Computer Use, Appshots, image generation, личные облачные контексты/файлы/переписки, любые инструменты вне явно заданного allowlist.
 
-Не путать **отключение web search и Browser Use** с полным выключением интернета внутри shell. Чтобы работал vibe coding, могут понадобиться npm/pnpm/pip, GitHub clone/push/PR и загрузка зависимостей. Эти сетевые операции разрешаются **отдельной ограниченной сетевой политикой** (по сервисам/доменам), а не включением ChatGPT Apps, Browser Use или внешних MCP. Нельзя объявлять такую среду физически offline: inference идёт в OpenAI, Git и package managers могут обращаться в интернет.
+Не путать **отключение Browser Use** с полным выключением интернета внутри shell. Чтобы работал vibe coding, могут понадобиться npm/pnpm/pip, GitHub clone/push/PR и загрузка зависимостей. Эти сетевые операции разрешаются **отдельной ограниченной сетевой политикой** (по сервисам/доменам), а не включением ChatGPT Apps, Browser Use или внешних MCP. Нельзя объявлять такую среду физически offline: inference идёт в OpenAI, Git и package managers могут обращаться в интернет.
 
 ### 6A.3 Неизменяемые ограничения на уровне ОС/контейнера
 
@@ -370,7 +372,7 @@ ChatGPT OAuth-брокер ничего не должен знать о GitHub a
 ```toml
 # /etc/codex/requirements.toml
 # Административная граница. Файл только для чтения в agent-container.
-allowed_web_search_modes = []
+allowed_web_search_modes = ["disabled", "cached", "live"]
 allow_browser_and_computer_use = false
 allow_appshots = false
 allow_remote_control = false
@@ -387,7 +389,11 @@ browser_use_external = false
 browser_use_full_cdp_access = false
 in_app_browser = false
 computer_use = false
-multi_agent = false
+multi_agent = true
+multi_agent_v2 = true
+code_mode = true
+code_mode_host = true
+code_mode_only = true
 goals = false
 ```
 
@@ -401,7 +407,7 @@ goals = false
 # <workspace>/codex-home/config.toml
 # Model provider / base_url / broker authority задаётся сервером,
 # не копируется из личного клиента владельца ChatGPT.
-web_search = "disabled"
+web_search = "live"
 personality = "none"
 developer_instructions = ""
 
@@ -413,7 +419,11 @@ remote_plugin = false
 hooks = false
 memories = false
 goals = false
-multi_agent = false
+multi_agent = true
+multi_agent_v2 = true
+code_mode = true
+code_mode_host = true
+code_mode_only = true
 browser_use = false
 browser_use_external = false
 browser_use_full_cdp_access = false
@@ -439,7 +449,7 @@ enabled = false
 - Не монтировать в agent-container `~/.codex/skills`, `.agents/skills`, плагины, каталоги маркетплейсов или host-level MCP credentials. Не устанавливать сторонние skills/plugin packages в базовый образ.
 - Не объявлять `mcp_servers` и не принимать MCP-конфигурацию через фронтенд. Проверять, что реально загруженных MCP servers **ноль**, в том числе через plugin-bundled MCP и project overrides.
 - Не создавать и не загружать `hooks.json`, inline `[hooks]`, repo/plugin hooks или managed hooks. Проверять отсутствие реально зарегистрированных Codex lifecycle hooks. Обычные Git hooks в репозитории при необходимости рассматриваются отдельно: они не являются Codex hooks, но должны быть под контролем самого проекта.
-- Не пересылать в `codex app-server` персональные системные/developer messages, ChatGPT profile, подсказки из прошлых workspace, аккаунтные instructions или личные документы. Любые developer instructions приложения — **пустые по умолчанию**; технические ограничения безопасности держать в runtime policy, а не в длинном скрытом персональном prompt.
+- Не пересылать в `codex app-server` персональные системные/developer messages, ChatGPT profile, подсказки из прошлых workspace, аккаунтные instructions или личные документы. Любые developer instructions приложения — **пустые по умолчанию**; технические ограничения безопасности держать в runtime policy, а не в длинном скрытом персональном prompt. Короткие технические инструкции адаптера имён локальных инструментов SIWC допускаются; они не содержат персонального контекста.
 - В новых проектах никаких `AGENTS.md` по умолчанию. **Project-local `AGENTS.md`, `SPEC.md`, `roadmap.md` разрешены только если владелец данного проекта явно их создал/импортировал и включил.** При `git clone` уже существующего репозитория с `AGENTS.md`, `AGENTS.override.md`, `.codex/config.toml`, `.agents/skills`, MCP/plugins/hooks не запускать agent молча: показать предупреждение и потребовать явный review/opt-in или изолировать сторонние конфиги. Не удалять исходные файлы проекта без согласия.
 - Любое применение project-local `AGENTS.md` относится **только к этому workspace** и не становится global policy других workspaces.
 
@@ -448,7 +458,7 @@ enabled = false
 Перед `thread/start` и после каждого обновления pinned Codex:
 
 1. Прочитать **effective** configuration/features/runtime diagnostics app-server (`codex doctor`/debug RPC, если поддерживается). Не ограничиваться проверкой существования файлов.
-2. Проверить список реально предложенных модели инструментов и доступных MCP/app/plugin registrations: отсутствуют remote tools, web search, browser/computer use, hosted connectors, image generation и чужие credentials.
+2. Проверить список реально предложенных модели инструментов и доступных MCP/app/plugin registrations: отсутствуют неразрешённые remote tools, browser/computer use, hosted connectors, image generation и чужие credentials.
 3. Проверить исходящий Responses payload: разрешены только Codex local function/custom tools; **нет** `tool_search`, hosted MCP, чужих `instructions`, аккаунтного контекста, пользовательских profile fields. Не логировать целиком приватные prompts/данные.
 4. Проверить что `CODEX_HOME`, `$HOME`, config, SQLite и session-файлы принадлежат только данному workspace; ни один персональный каталог MacBook/ChatGPT никогда не монтируется в VPS-container.
 5. Негативным тестом создать локальный `.codex/config.toml` с `features.apps=true`, `features.plugins=true`, `features.memories=true`, `web_search="live"`; ограничения system requirements обязаны победить попытку ослабить политику либо запуск должен **fail closed**.
@@ -499,6 +509,16 @@ turn/interrupt / cancellation → остановить работу
 Codex запускает инструменты **в agent container**, не на VPS-хосте и не в control-plane. Контейнер может редактировать проект и запускать `npm`, `git`, `python`; никакого Docker socket, привилегий хоста или доступа к чужим volume.
 
 Отключить утечку sensitive environment в tool shells (например, через Codex `shell_environment_policy` и минимальный набор переменных). Но **считать главным барьером отсутствие реальных ChatGPT токенов в контейнере вообще**, а не фильтр environment.
+
+---
+
+### 7.3 Автоматический каталог и обновления
+
+Каталог `model/list` читать со всеми страницами; модели и уровни reasoning не закреплять в исходниках. Обновлять панель при открытии, переподключении и каждые 15 минут. Сохранять явный выбор, при исчезновении модели просить выбрать замену; историю не удалять. Доступность аккаунта подтверждается реальным запросом.
+
+Code Mode и локальная делегация работают внутри своей среды: четыре суммарных thread slots (родитель и до трёх субагентов), глубина один. Веб-поиск — документированный Responses tool через текущую SIWC-авторизацию. Техническая адаптация plaintext collaboration calls и их истории в broker допустима; hosted orchestration, личные интеграции и API-key fallback не включаются.
+
+Стабильные версии Codex проверять и применять автоматически по понедельникам 03:00–05:00 в IANA-зоне владельца каждой среды. Пояс определить браузером и дать ручную настройку; при неизвестном поясе применение отложить. Проверять целостность пакета, протокол, политику инструментов и восстановление истории до публикации кандидата. Использовать immutable image ID и отдельную версию каждой среды. Занятые среды не прерывать; повторять внутри окна, затем переносить на следующий понедельник. Shell-контейнер не пересоздавать, остановленные среды не запускать для пользователя. Сохранять snapshot и журнал автоматического отката, восстанавливать незавершённое переключение до приёма новых запросов. Версии, причины переноса и следующее окно показывать в админке.
 
 ---
 

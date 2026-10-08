@@ -81,7 +81,7 @@ services:
       WORKSPACE_ROOT: /srv/smaartex-code/workspaces
       USER_ROOT: /srv/smaartex-code/users
       STATE_ROOT: /srv/smaartex-code/manager
-      WORKSPACE_IMAGE: smaartex-workspace:0.161.0
+      WORKSPACE_IMAGE: smaartex-workspace:0.161.0-capabilities-v1
       BROKER_CONTAINER: smaartex-broker
       EGRESS_CONTAINER: smaartex-egress
       PREVIEW_CONTAINER: smaartex-preview

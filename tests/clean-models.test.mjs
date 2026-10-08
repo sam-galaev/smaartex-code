@@ -1,34 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cleanModelCatalog,requireVerifiedThreadModel,selectCleanModel} from '../packages/shared/clean-models.ts';
-
-const native=[
-  {id:'gpt-6.1-sol',model:'gpt-6.1-sol',isDefault:true},
-  {id:'gpt-5.4',model:'gpt-5.4',isDefault:false,displayName:'GPT-5.4'},
-  {id:'gpt-5.5',model:'gpt-5.5',isDefault:false,displayName:'GPT-5.5'},
-];
-
-test('only audited models from the real catalog are exposed, with GPT-5.5 preferred',()=>{
-  const copy=structuredClone(native),models=cleanModelCatalog(native);
-  assert.deepEqual(models.map(x=>[x.model,x.isDefault]),[['gpt-5.5',true],['gpt-5.4',false]]);
-  assert.equal(selectCleanModel(models),'gpt-5.5');
-  assert.deepEqual(native,copy);
-  assert.equal(selectCleanModel(cleanModelCatalog(native.filter(x=>x.model!=='gpt-5.5'))),'gpt-5.4');
+import {cleanModelCatalog,requireVerifiedThreadModel,selectCleanModel,selectEffort} from '../packages/shared/clean-models.ts';
+const native=[{id:'new-runtime-id',model:'future-model',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'ultra'}],defaultReasoningEffort:'ultra'},{id:'old',model:'old'},{id:'hidden',model:'hidden',hidden:true}];
+test('future models and native default are discovered without name lists',()=>{
+ const copy=structuredClone(native),models=cleanModelCatalog([...native,native[0]]);
+ assert.deepEqual(models.map(m=>m.model),['future-model','old']);assert.equal(selectCleanModel(models),'future-model');assert.equal(selectCleanModel(models,'new-runtime-id'),'future-model');assert.deepEqual(native,copy);
 });
-
-test('unavailable, unknown and unverified selections fail with HTTP 409',()=>{
-  const models=cleanModelCatalog(native);
-  for(const value of ['gpt-6.1-sol','gpt-5.5-next','',null,5]){
-    assert.throws(()=>selectCleanModel(models,value),{statusCode:409});
-  }
-  assert.throws(()=>selectCleanModel(cleanModelCatalog(native.slice(0,1))),{statusCode:409});
-  assert.throws(()=>selectCleanModel(cleanModelCatalog(native.slice(1,2)),'gpt-5.5'),{statusCode:409});
+test('unavailable selections require explicit replacement, saved history keeps model',()=>{
+ for(const x of ['',null,5,'missing'])assert.throws(()=>selectCleanModel(cleanModelCatalog(native),x),{statusCode:409});
+ assert.equal(requireVerifiedThreadModel('retired-model'),'retired-model');assert.throws(()=>requireVerifiedThreadModel(undefined),{statusCode:409});
 });
-
-test('legacy or unverified sessions require a new session and cannot inherit the new default',()=>{
-  for(const value of [undefined,null,'gpt-6.1-sol','gpt-5.5-next']){
-    assert.throws(()=>requireVerifiedThreadModel(value),error=>error.statusCode===409&&/Create a new Codex session/.test(error.message));
-  }
-  const previous=requireVerifiedThreadModel('gpt-5.4');
-  assert.equal(selectCleanModel(cleanModelCatalog(native),previous),'gpt-5.4');
+test('reasoning is validated against the model catalog including future supported options',()=>{
+ assert.equal(selectEffort(native[0],undefined),'ultra');assert.equal(selectEffort(native[0],'ultra'),'ultra');assert.throws(()=>selectEffort(native[0],'high'),{statusCode:409});
 });

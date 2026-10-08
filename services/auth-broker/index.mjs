@@ -1,3 +1,4 @@
+import {AgentNamespaceSseAdapter} from './agent-compat.mjs';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +37,7 @@ catch(e) {if(e.code!=='ENOENT')throw e;hostId=`urn:uuid:${randomUUID()}`;await v
 
 function json(res, code, value) {res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));}
 async function body(req, limit=32*1024*1024) {let size=0, chunks=[];for await(const c of req){size+=c.length;if(size>limit)throw new Error('Request too large');chunks.push(c);}return chunks.length?JSON.parse(Buffer.concat(chunks).toString()):{};}
-function safeStatus() {const limit=record&&state!=='reconnect_required'?inferenceLimits.snapshot():null;return {status:limit?.status||state,credentialStatus:state,connected:!!record&&state!=='reconnect_required',mode:record?'siwc':null,email:record?.email??registration?.email??null,plan:record?.plan??null,lastRefresh:record?.last_refresh??null,lastRefreshProof:record?.refresh_proof??null,expiresAt:record?.expires_at??null,earliestRefreshAt:record?.earliest_refresh_at?new Date(record.earliest_refresh_at).toISOString():null,nextRefresh:record?.expires_at?new Date(Math.max(Date.parse(record.expires_at)-120000,record.earliest_refresh_at||0,nextRefreshAttempt)).toISOString():null,retryAt:limit?.retryAt||null,error:limit?.error||lastError,deviceCompatibility,pendingMode:pending?'siwc':device?'device':null,privacyAudit:lastAudit};}
+function safeStatus() {const limit=record&&state!=='reconnect_required'?inferenceLimits.snapshot():null;return {catalogIdentity:record?createHash('sha256').update(record.subject+':'+record.client_id).digest('hex'):null,status:limit?.status||state,credentialStatus:state,connected:!!record&&state!=='reconnect_required',mode:record?'siwc':null,email:record?.email??registration?.email??null,plan:record?.plan??null,lastRefresh:record?.last_refresh??null,lastRefreshProof:record?.refresh_proof??null,expiresAt:record?.expires_at??null,earliestRefreshAt:record?.earliest_refresh_at?new Date(record.earliest_refresh_at).toISOString():null,nextRefresh:record?.expires_at?new Date(Math.max(Date.parse(record.expires_at)-120000,record.earliest_refresh_at||0,nextRefreshAttempt)).toISOString():null,retryAt:limit?.retryAt||null,error:limit?.error||lastError,deviceCompatibility,pendingMode:pending?'siwc':device?'device':null,privacyAudit:lastAudit};}
 function authorize(req) {const a=Buffer.from(req.headers.authorization||''), b=Buffer.from(`Bearer ${adminKey}`);return a.length===b.length&&timingSafeEqual(a,b);}
 function safeError(code,message) {const e=new Error(message);e.safeCode=code;return e;}
 async function fetchJson(url, options={}) {const response=await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(30000)});let data;try{data=await response.json();}catch{data={};}if(!response.ok)throw safeError(data.error === 'invalid_grant'?'invalid_grant':`upstream_${response.status}`,'OpenAI authorization request failed');return data;}
@@ -181,9 +182,11 @@ http.createServer(async(req,res)=>{
     for(const name of ['x-request-id','retry-after','x-ratelimit-remaining-requests','x-ratelimit-reset-requests'])if(upstream.headers.has(name))responseHeaders[name]=upstream.headers.get(name);
     res.writeHead(upstream.status,responseHeaders);
     if(upstream.body){
-      if(req.method==='POST'&&upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream')){
+      // SIWC can label a successful stream application/json. Every accepted
+      // POST here requested stream:true; observe SSE independently of that label.
+      if(req.method==='POST'&&upstream.ok){
         const observer=new QuotaSseObserver({onLimit:limit=>{if(requestGeneration===authGeneration&&record)inferenceLimits.note(limit);},onCompleted:()=>{if(requestGeneration===authGeneration&&record)inferenceLimits.completed(requestRevision);}});
-        await pipeline(Readable.fromWeb(upstream.body),observer,res);
+        await pipeline(Readable.fromWeb(upstream.body),new AgentNamespaceSseAdapter(),observer,res);
       }else await pipeline(Readable.fromWeb(upstream.body),res);
     }else res.end();
   }catch(err){if(abort.signal.aborted)return;if(res.headersSent){res.destroy();return;}const policy=err instanceof WirePolicyError;if(policy)lastAudit={checkedAt:new Date().toISOString(),passed:false,reason:err.message};json(res,policy?403:503,{error:{message:policy?err.message:'ChatGPT inference unavailable; check administrator connection status',type:policy?'privacy_policy_violation':err.safeCode||'broker_unavailable'}});}

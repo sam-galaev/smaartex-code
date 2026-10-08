@@ -23,6 +23,7 @@ globalThis.fetch=async(input,options={})=>{
  if(url==='https://api.openai.com/v1/models')return response({object:'list',data:[],fixture:{refreshCount,revocations,canceledStreams,authorizationPresent:!!options.headers.Authorization}});
  if(url==='https://api.openai.com/v1/responses'){
   const model=JSON.parse(options.body).model;
+  if(model==='fixture-json-labelled-sse')return new Response('event: response.output_item.done\ndata: '+JSON.stringify({type:'response.output_item.done',item:{type:'function_call',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"message":"text task"}'}})+'\n\n',{status:200,headers:{'Content-Type':'application/json'}});
   if(model==='fixture-rate-limit')return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
   if(model==='fixture-stream-quota'||model==='fixture-stream-rate'){
    const type=model==='fixture-stream-quota'?'usage_limit_exceeded':'rate_limit_exceeded';
