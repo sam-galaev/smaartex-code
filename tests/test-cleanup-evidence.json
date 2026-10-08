@@ -1,0 +1,65 @@
+{
+  "date": "2026-10-08T08:58:23.766276+00:00",
+  "phase": "complete",
+  "removedUsers": [
+    "acceptance-a",
+    "acceptance-b",
+    "acceptance-admin"
+  ],
+  "removedWorkspaceIds": [
+    "f642cb74-d1dc-4428-8f88-bf6198b43be4",
+    "ebe53a3b-efd6-468a-855a-6227143b70e0",
+    "e0ac4c84-1939-41bc-8c07-26355e8d3d1e",
+    "1719fe30-8b14-40f6-b833-8014a9b66e43"
+  ],
+  "runtimeContainersAndNetworksRemoved": true,
+  "liveStorageRemoved": true,
+  "fixtureCredentialsRetired": true,
+  "registryTombstonesPendingFinalMaintenance": false,
+  "preCleanupBackup": "/srv/smaartex-code/backups/20261008T084904Z.tar.gpg",
+  "status": "PASS",
+  "preservedUsers": [
+    "admin",
+    "github-one",
+    "github-two",
+    "sam-galaev"
+  ],
+  "gitHubAuthorizationsPreserved": true,
+  "gitDirectoriesByteForBytePreserved": true,
+  "remoteRepositories": [
+    {
+      "repository": "sam-galaev/smaartex-code-acceptance-20261008-39da45",
+      "profile": "github-one",
+      "ownerVerified": true,
+      "deleteExitCode": 0,
+      "deleted": true,
+      "missingDeleteRepoScope": false,
+      "deletedAt": "2026-10-08T08:55:44.094375+00:00"
+    },
+    {
+      "repository": "irina-galaeva/smaartex-code-acceptance-20261008-39da45",
+      "profile": "github-two",
+      "ownerVerified": true,
+      "deleteExitCode": 0,
+      "deleted": true,
+      "missingDeleteRepoScope": false,
+      "deletedAt": "2026-10-08T08:56:35.937014+00:00"
+    }
+  ],
+  "currentWorkspaceCount": 0,
+  "remainingTestUsers": 0,
+  "postCleanupGitHubChecks": [
+    {
+      "profile": "github-one",
+      "githubLogin": "sam-galaev",
+      "verifiedAfterProjectRemoval": true
+    },
+    {
+      "profile": "github-two",
+      "githubLogin": "irina-galaeva",
+      "verifiedAfterProjectRemoval": true
+    }
+  ],
+  "postCleanupBackup": "/srv/smaartex-code/backups/20261008T090019Z.tar.gpg",
+  "verifiedAt": "2026-10-08T09:02:37.568431+00:00"
+}
