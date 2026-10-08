@@ -108,11 +108,16 @@ export class CodexBridge {
     const effective=await this.call('config/read',{cwd:'/workspace',includeLayers:false});
     const config=effective.config;
     if(!config || config.web_search!=='disabled' || config.memories?.use_memories!==false || config.memories?.generate_memories!==false)throw new Error('Privacy policy violation: effective memory/search configuration');
+    // Model metadata can enable V2 agents even with both multi-agent features off.
+    // app-server's HostSkillProvider also bypasses skip_host_skill_discovery.
+    if(config.agents?.enabled!==false || config.skills?.include_instructions!==false || config.skills?.bundled?.enabled!==false)throw new Error('Privacy policy violation: effective agent/skill configuration');
     for(const name of prohibited)if(config.features?.[name]!==false)throw new Error('Privacy policy violation: unsupported feature '+name);
     if(config.features?.skip_host_skill_discovery!==true)throw new Error('Privacy policy violation: host skills');
     if(Object.keys(config.mcp_servers||{}).length)throw new Error('Privacy policy violation: MCP configuration');
     const mcp=await this.call('mcpServerStatus/list',{});
-    if((mcp.data||[]).length)throw new Error('Privacy policy violation: active MCP server');
+    if(!Array.isArray(mcp.data)||mcp.data.length)throw new Error('Privacy policy violation: active or unknown MCP server');
+    const skills=await this.call('skills/list',{cwds:['/workspace'],forceReload:true});
+    if(!Array.isArray(skills.data)||skills.data.length!==1||skills.data.some((entry:any)=>entry.cwd!=='/workspace'||!Array.isArray(entry.skills)||!Array.isArray(entry.errors)||entry.errors.length||entry.skills.some((skill:any)=>skill.enabled!==false)))throw new Error('Privacy policy violation: active or unknown skill registration');
     const requirements=await this.call('configRequirements/read',{});
     if(!requirements.requirements)throw new Error('Privacy policy violation: missing enforced requirements');
     const enforced=requirements.requirements;
@@ -120,7 +125,7 @@ export class CodexBridge {
     const effectiveFeatures=await this.call('experimentalFeature/list',{limit:300});
     for(const name of prohibited){if(enforced.featureRequirements?.[name]!==false)throw new Error('Privacy policy violation: unmanaged feature '+name);const observed=effectiveFeatures.data?.find((x:any)=>x.name===name);if(!observed||observed.enabled!==false)throw new Error('Privacy policy violation: active or unknown feature '+name);}
     if(effectiveFeatures.data?.find((x:any)=>x.name==='skip_host_skill_discovery')?.enabled!==true)throw new Error('Privacy policy violation: skill discovery active');
-    return {verified:true,forbiddenFeatures:prohibited.length,mcpServers:0};
+    return {verified:true,forbiddenFeatures:prohibited.length,mcpServers:0,enabledSkills:0};
   }
   respond(requestId:string,answers:any) {
     const request=this.questions.get(requestId);

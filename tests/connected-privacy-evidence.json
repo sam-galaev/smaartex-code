@@ -1,0 +1,666 @@
+{
+  "date": "2026-10-07T22:27:04.381895+00:00",
+  "mode": "read-only-live-connected-privacy-audit",
+  "limitations": [
+    "This audit does not read private prompts/history or any OAuth records or token values. Effective feature/MCP RPC audit and thread isolation are independently covered by the manager startup gate and connected acceptance test.",
+    "Provider-side model rules/account service behavior cannot be disabled or inspected by this runtime.",
+    "Network checks use non-mutating TCP connects and unauthenticated GET /status on the inference listener; no model request, refresh, or login operation was initiated."
+  ],
+  "brokerSafeStatus": {
+    "httpStatus": 200,
+    "status": "connected",
+    "connected": true,
+    "mode": "siwc",
+    "privacyAudit": {
+      "checkedAt": "2026-10-07T22:27:04.199Z",
+      "toolNames": [
+        "apply_patch",
+        "exec_command",
+        "request_user_input",
+        "view_image",
+        "write_stdin"
+      ],
+      "passed": true
+    },
+    "lastRefresh": null,
+    "lastRefreshProof": null,
+    "expiresAt": "2026-10-07T23:05:03.000Z",
+    "nextRefresh": "2026-10-07T23:03:03.000Z"
+  },
+  "containers": [
+    {
+      "name": "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-agent",
+      "workspace": "ebe53a3b-efd6-468a-855a-6227143b70e0",
+      "owner": "1a8e622e-fff9-4fc1-89b5-e560ab98e01f",
+      "role": "agent",
+      "uid": "1000:1000",
+      "envNames": [
+        "CODEX_HOME",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "LOCAL_BROKER_PLACEHOLDER",
+        "NODE_VERSION",
+        "NO_PROXY",
+        "PATH",
+        "TERM",
+        "USER",
+        "YARN_VERSION",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy"
+      ],
+      "mounts": [
+        {
+          "source": "/srv/smaartex-code/workspaces/ebe53a3b-efd6-468a-855a-6227143b70e0/project",
+          "destination": "/workspace",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/ebe53a3b-efd6-468a-855a-6227143b70e0/agent-home",
+          "destination": "/home/dev",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/ebe53a3b-efd6-468a-855a-6227143b70e0/codex-home",
+          "destination": "/home/dev/.codex",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git",
+          "destination": "/home/dev/.git",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git/ssh",
+          "destination": "/home/dev/.ssh",
+          "readOnly": false
+        },
+        {
+          "source": "/opt/smaartex-code/docker/workspace/policy/config.toml",
+          "destination": "/home/dev/.codex/config.toml",
+          "readOnly": true
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git/gh",
+          "destination": "/home/dev/.config/gh",
+          "readOnly": false
+        }
+      ],
+      "publishedPorts": {},
+      "readonlyRootfs": true,
+      "privileged": false,
+      "capDrop": [
+        "ALL"
+      ],
+      "securityOpt": [
+        "no-new-privileges:true"
+      ],
+      "memory": 805306368,
+      "cpuNano": 1000000000,
+      "pidsLimit": 256,
+      "networkMode": "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-agent",
+      "networks": [
+        "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-agent"
+      ],
+      "onlyOwnBinds": true,
+      "filesystem": {
+        "uid": 1000,
+        "gid": 1000,
+        "envNames": [
+          "CODEX_HOME",
+          "GH_CONFIG_DIR",
+          "GIT_CONFIG_GLOBAL",
+          "HOME",
+          "HOSTNAME",
+          "HTTPS_PROXY",
+          "HTTP_PROXY",
+          "LANG",
+          "LOCAL_BROKER_PLACEHOLDER",
+          "NODE_VERSION",
+          "NO_PROXY",
+          "PATH",
+          "TERM",
+          "USER",
+          "YARN_VERSION",
+          "http_proxy",
+          "https_proxy",
+          "no_proxy"
+        ],
+        "forbiddenPathsPresent": [],
+        "forbiddenPathsReadable": [],
+        "policy": {
+          "/etc/codex/requirements.toml": {
+            "uid": 0,
+            "mode": "0o444",
+            "writable": false,
+            "sha256": "48b876d162f30257156b2fc7c7bc4d1dde2fbd49eb7a8ea00d419a219719b96d"
+          },
+          "/home/dev/.codex/config.toml": {
+            "uid": 0,
+            "mode": "0o644",
+            "writable": false,
+            "sha256": "1115de7d55ef93a27601c22fe358e1a1633b28521d13500d607b8e37a3de1e33"
+          }
+        },
+        "skillRootEntries": [
+          ".system"
+        ],
+        "cleanSettings": {
+          "agentsEnabled": false,
+          "skillInstructions": false,
+          "bundledSkills": false
+        }
+      },
+      "networkChecks": [
+        {
+          "name": "platform_control",
+          "reachable": false
+        },
+        {
+          "name": "database",
+          "reachable": false
+        },
+        {
+          "name": "broker_admin",
+          "reachable": false
+        },
+        {
+          "name": "host_ssh",
+          "reachable": false
+        },
+        {
+          "name": "direct_internet",
+          "reachable": false
+        },
+        {
+          "name": "own_broker_inference",
+          "reachable": true
+        },
+        {
+          "name": "inference_listener_admin_route_denied",
+          "httpStatus": 403
+        }
+      ]
+    },
+    {
+      "name": "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-shell",
+      "workspace": "ebe53a3b-efd6-468a-855a-6227143b70e0",
+      "owner": "1a8e622e-fff9-4fc1-89b5-e560ab98e01f",
+      "role": "shell",
+      "uid": "1000:1000",
+      "envNames": [
+        "CODEX_HOME",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "NODE_VERSION",
+        "NO_PROXY",
+        "PATH",
+        "TERM",
+        "USER",
+        "YARN_VERSION",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy"
+      ],
+      "mounts": [
+        {
+          "source": "/srv/smaartex-code/workspaces/ebe53a3b-efd6-468a-855a-6227143b70e0/project",
+          "destination": "/workspace",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/ebe53a3b-efd6-468a-855a-6227143b70e0/shell-home",
+          "destination": "/home/dev",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git",
+          "destination": "/home/dev/.git",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git/ssh",
+          "destination": "/home/dev/.ssh",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/1a8e622e-fff9-4fc1-89b5-e560ab98e01f/git/gh",
+          "destination": "/home/dev/.config/gh",
+          "readOnly": false
+        }
+      ],
+      "publishedPorts": {},
+      "readonlyRootfs": true,
+      "privileged": false,
+      "capDrop": [
+        "ALL"
+      ],
+      "securityOpt": [
+        "no-new-privileges:true"
+      ],
+      "memory": 805306368,
+      "cpuNano": 1000000000,
+      "pidsLimit": 256,
+      "networkMode": "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-shell",
+      "networks": [
+        "smaartex-ws-ebe53a3b-efd6-468a-855a-6227143b70e0-shell"
+      ],
+      "onlyOwnBinds": true,
+      "filesystem": {
+        "uid": 1000,
+        "gid": 1000,
+        "envNames": [
+          "CODEX_HOME",
+          "GH_CONFIG_DIR",
+          "GIT_CONFIG_GLOBAL",
+          "HOME",
+          "HOSTNAME",
+          "HTTPS_PROXY",
+          "HTTP_PROXY",
+          "LANG",
+          "NODE_VERSION",
+          "NO_PROXY",
+          "PATH",
+          "TERM",
+          "USER",
+          "YARN_VERSION",
+          "http_proxy",
+          "https_proxy",
+          "no_proxy"
+        ],
+        "forbiddenPathsPresent": [],
+        "forbiddenPathsReadable": [],
+        "policy": {
+          "/etc/codex/requirements.toml": {
+            "uid": 0,
+            "mode": "0o444",
+            "writable": false,
+            "sha256": "48b876d162f30257156b2fc7c7bc4d1dde2fbd49eb7a8ea00d419a219719b96d"
+          }
+        },
+        "skillRootEntries": []
+      },
+      "networkChecks": [
+        {
+          "name": "platform_control",
+          "reachable": false
+        },
+        {
+          "name": "database",
+          "reachable": false
+        },
+        {
+          "name": "broker_admin",
+          "reachable": false
+        },
+        {
+          "name": "host_ssh",
+          "reachable": false
+        },
+        {
+          "name": "direct_internet",
+          "reachable": false
+        },
+        {
+          "name": "broker_inference",
+          "reachable": false
+        },
+        {
+          "name": "paired_agent_broker_inference",
+          "reachable": false
+        }
+      ]
+    },
+    {
+      "name": "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-agent",
+      "workspace": "f642cb74-d1dc-4428-8f88-bf6198b43be4",
+      "owner": "19cb2d20-6301-4e94-966c-7ef518622b46",
+      "role": "agent",
+      "uid": "1000:1000",
+      "envNames": [
+        "CODEX_HOME",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "LOCAL_BROKER_PLACEHOLDER",
+        "NODE_VERSION",
+        "NO_PROXY",
+        "PATH",
+        "TERM",
+        "USER",
+        "YARN_VERSION",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy"
+      ],
+      "mounts": [
+        {
+          "source": "/srv/smaartex-code/workspaces/f642cb74-d1dc-4428-8f88-bf6198b43be4/project",
+          "destination": "/workspace",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/f642cb74-d1dc-4428-8f88-bf6198b43be4/agent-home",
+          "destination": "/home/dev",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/f642cb74-d1dc-4428-8f88-bf6198b43be4/codex-home",
+          "destination": "/home/dev/.codex",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git",
+          "destination": "/home/dev/.git",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git/ssh",
+          "destination": "/home/dev/.ssh",
+          "readOnly": false
+        },
+        {
+          "source": "/opt/smaartex-code/docker/workspace/policy/config.toml",
+          "destination": "/home/dev/.codex/config.toml",
+          "readOnly": true
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git/gh",
+          "destination": "/home/dev/.config/gh",
+          "readOnly": false
+        }
+      ],
+      "publishedPorts": {},
+      "readonlyRootfs": true,
+      "privileged": false,
+      "capDrop": [
+        "ALL"
+      ],
+      "securityOpt": [
+        "no-new-privileges:true"
+      ],
+      "memory": 805306368,
+      "cpuNano": 1000000000,
+      "pidsLimit": 256,
+      "networkMode": "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-agent",
+      "networks": [
+        "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-agent"
+      ],
+      "onlyOwnBinds": true,
+      "filesystem": {
+        "uid": 1000,
+        "gid": 1000,
+        "envNames": [
+          "CODEX_HOME",
+          "GH_CONFIG_DIR",
+          "GIT_CONFIG_GLOBAL",
+          "HOME",
+          "HOSTNAME",
+          "HTTPS_PROXY",
+          "HTTP_PROXY",
+          "LANG",
+          "LOCAL_BROKER_PLACEHOLDER",
+          "NODE_VERSION",
+          "NO_PROXY",
+          "PATH",
+          "TERM",
+          "USER",
+          "YARN_VERSION",
+          "http_proxy",
+          "https_proxy",
+          "no_proxy"
+        ],
+        "forbiddenPathsPresent": [],
+        "forbiddenPathsReadable": [],
+        "policy": {
+          "/etc/codex/requirements.toml": {
+            "uid": 0,
+            "mode": "0o444",
+            "writable": false,
+            "sha256": "48b876d162f30257156b2fc7c7bc4d1dde2fbd49eb7a8ea00d419a219719b96d"
+          },
+          "/home/dev/.codex/config.toml": {
+            "uid": 0,
+            "mode": "0o644",
+            "writable": false,
+            "sha256": "1115de7d55ef93a27601c22fe358e1a1633b28521d13500d607b8e37a3de1e33"
+          }
+        },
+        "skillRootEntries": [
+          ".system"
+        ],
+        "cleanSettings": {
+          "agentsEnabled": false,
+          "skillInstructions": false,
+          "bundledSkills": false
+        }
+      },
+      "networkChecks": [
+        {
+          "name": "platform_control",
+          "reachable": false
+        },
+        {
+          "name": "database",
+          "reachable": false
+        },
+        {
+          "name": "broker_admin",
+          "reachable": false
+        },
+        {
+          "name": "host_ssh",
+          "reachable": false
+        },
+        {
+          "name": "direct_internet",
+          "reachable": false
+        },
+        {
+          "name": "own_broker_inference",
+          "reachable": true
+        },
+        {
+          "name": "inference_listener_admin_route_denied",
+          "httpStatus": 403
+        }
+      ]
+    },
+    {
+      "name": "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-shell",
+      "workspace": "f642cb74-d1dc-4428-8f88-bf6198b43be4",
+      "owner": "19cb2d20-6301-4e94-966c-7ef518622b46",
+      "role": "shell",
+      "uid": "1000:1000",
+      "envNames": [
+        "CODEX_HOME",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "NODE_VERSION",
+        "NO_PROXY",
+        "PATH",
+        "TERM",
+        "USER",
+        "YARN_VERSION",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy"
+      ],
+      "mounts": [
+        {
+          "source": "/srv/smaartex-code/workspaces/f642cb74-d1dc-4428-8f88-bf6198b43be4/project",
+          "destination": "/workspace",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/workspaces/f642cb74-d1dc-4428-8f88-bf6198b43be4/shell-home",
+          "destination": "/home/dev",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git",
+          "destination": "/home/dev/.git",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git/ssh",
+          "destination": "/home/dev/.ssh",
+          "readOnly": false
+        },
+        {
+          "source": "/srv/smaartex-code/users/19cb2d20-6301-4e94-966c-7ef518622b46/git/gh",
+          "destination": "/home/dev/.config/gh",
+          "readOnly": false
+        }
+      ],
+      "publishedPorts": {},
+      "readonlyRootfs": true,
+      "privileged": false,
+      "capDrop": [
+        "ALL"
+      ],
+      "securityOpt": [
+        "no-new-privileges:true"
+      ],
+      "memory": 805306368,
+      "cpuNano": 1000000000,
+      "pidsLimit": 256,
+      "networkMode": "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-shell",
+      "networks": [
+        "smaartex-ws-f642cb74-d1dc-4428-8f88-bf6198b43be4-shell"
+      ],
+      "onlyOwnBinds": true,
+      "filesystem": {
+        "uid": 1000,
+        "gid": 1000,
+        "envNames": [
+          "CODEX_HOME",
+          "GH_CONFIG_DIR",
+          "GIT_CONFIG_GLOBAL",
+          "HOME",
+          "HOSTNAME",
+          "HTTPS_PROXY",
+          "HTTP_PROXY",
+          "LANG",
+          "NODE_VERSION",
+          "NO_PROXY",
+          "PATH",
+          "TERM",
+          "USER",
+          "YARN_VERSION",
+          "http_proxy",
+          "https_proxy",
+          "no_proxy"
+        ],
+        "forbiddenPathsPresent": [],
+        "forbiddenPathsReadable": [],
+        "policy": {
+          "/etc/codex/requirements.toml": {
+            "uid": 0,
+            "mode": "0o444",
+            "writable": false,
+            "sha256": "48b876d162f30257156b2fc7c7bc4d1dde2fbd49eb7a8ea00d419a219719b96d"
+          }
+        },
+        "skillRootEntries": []
+      },
+      "networkChecks": [
+        {
+          "name": "platform_control",
+          "reachable": false
+        },
+        {
+          "name": "database",
+          "reachable": false
+        },
+        {
+          "name": "broker_admin",
+          "reachable": false
+        },
+        {
+          "name": "host_ssh",
+          "reachable": false
+        },
+        {
+          "name": "direct_internet",
+          "reachable": false
+        },
+        {
+          "name": "broker_inference",
+          "reachable": false
+        },
+        {
+          "name": "paired_agent_broker_inference",
+          "reachable": false
+        }
+      ]
+    }
+  ],
+  "results": [
+    {
+      "id": "CONTAINER-IDENTITY",
+      "status": "PASS",
+      "detail": "Live shell and agent processes execute as dev UID 1000."
+    },
+    {
+      "id": "CONTAINER-SANDBOX",
+      "status": "PASS",
+      "detail": "Read-only roots, all capabilities dropped, no-new-privileges, resource limits, no host network or published workspace ports."
+    },
+    {
+      "id": "OWN-MOUNTS",
+      "status": "PASS",
+      "detail": "Every workspace bind belongs to that workspace or its owner Git identity; shared policy is read-only. No host home, central OAuth storage, or Docker socket mounts."
+    },
+    {
+      "id": "NO-OAUTH-ENV",
+      "status": "PASS",
+      "detail": "Only environment variable names were collected; no OpenAI/API/OAuth credentials are configured in workspace containers."
+    },
+    {
+      "id": "NO-GLOBAL-CONTEXT-PATHS",
+      "status": "PASS",
+      "detail": "No accessible global instructions, imported skill paths, memory directories, hooks, auth.json, central vault paths, or Docker socket in live runtimes. Bundled official skills storage is audited separately."
+    },
+    {
+      "id": "SKILLS-AND-AGENTS-DISABLED",
+      "status": "PASS",
+      "detail": "Pinned configuration explicitly disables agents, bundled skills, and automatic skill instructions; any existing .system files are excluded from discovery. Independent wire capture proves no skill instruction/catalog markers."
+    },
+    {
+      "id": "IMMUTABLE-POLICY",
+      "status": "PASS",
+      "detail": "Effective mounted config and image requirements match trusted files, belong to root, and cannot be written by dev."
+    },
+    {
+      "id": "SEPARATE-CODEX-HOMES",
+      "status": "PASS",
+      "detail": "Each observed live agent uses its own persistent CODEX_HOME; shells do not mount agent history. The separate two-workspace acceptance proves cross-thread isolation."
+    },
+    {
+      "id": "NETWORK-BOUNDARIES",
+      "status": "PASS",
+      "detail": "Shell cannot reach broker, control plane, database, host SSH or direct internet; agents reach only their inference listener and its admin route is denied."
+    },
+    {
+      "id": "LIVE-WIRE-TOOL-ALLOWLIST",
+      "status": "PASS",
+      "detail": "Broker live privacyAudit accepts local tools only; no prompt, response body, credentials, or account email were retained."
+    }
+  ]
+}

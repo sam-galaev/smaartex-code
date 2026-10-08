@@ -1,0 +1,43 @@
+{
+  "date": "2026-10-08T06:33:44.682Z",
+  "mode": "live-not-fixture",
+  "realInferenceAttempted": true,
+  "results": [
+    {
+      "id": "AUTH-02-ROTATION",
+      "status": "PASS",
+      "detail": "The central broker reports a real post-acceptance refresh with both credentials rotated.",
+      "refreshedAt": "2026-10-08T05:49:16.504Z"
+    },
+    {
+      "id": "AUTH-02-THREAD-A",
+      "status": "PASS",
+      "detail": "Existing isolated Codex session executed its unchanged smoke program and returned its own marker after token rotation.",
+      "model": "gpt-5.5",
+      "turnId": "01a11a37-cc01-7d62-9837-c0e4919fc698",
+      "commandVerified": true,
+      "replyVerified": true
+    },
+    {
+      "id": "AUTH-02-THREAD-B",
+      "status": "PASS",
+      "detail": "Existing isolated Codex session executed its unchanged smoke program and returned its own marker after token rotation.",
+      "model": "gpt-5.5",
+      "turnId": "01a11a37-f93c-7003-877c-681a66c53884",
+      "commandVerified": true,
+      "replyVerified": true
+    },
+    {
+      "id": "AUTH-02",
+      "status": "PASS",
+      "detail": "Both existing GPT-5.5 workspace sessions completed real local-tool turns after the central OAuth token pair rotated. No new login or credential distribution was used."
+    }
+  ],
+  "refreshProof": {
+    "at": "2026-10-08T05:49:16.504Z",
+    "accessTokenRotated": true,
+    "refreshTokenRotated": true,
+    "refreshRequestedByThisTest": false
+  },
+  "finishedAt": "2026-10-08T06:34:05.586Z"
+}

@@ -22,7 +22,14 @@ globalThis.fetch=async(input,options={})=>{
  if(url==='https://auth.openai.com/api/accounts/oauth/revoke'){const q=new URLSearchParams(options.body);if(q.get('token')===currentRefresh){revocations++;currentRefresh='revoked';}return new Response(null,{status:200});}
  if(url==='https://api.openai.com/v1/models')return response({object:'list',data:[],fixture:{refreshCount,revocations,canceledStreams,authorizationPresent:!!options.headers.Authorization}});
  if(url==='https://api.openai.com/v1/responses'){
-  if(JSON.parse(options.body).model==='fixture-rate-limit')return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
+  const model=JSON.parse(options.body).model;
+  if(model==='fixture-rate-limit')return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
+  if(model==='fixture-stream-quota'||model==='fixture-stream-rate'){
+   const type=model==='fixture-stream-quota'?'usage_limit_exceeded':'rate_limit_exceeded';
+   const event={type:'response.failed',response:{status:'failed',error:{code:type,message:'Fixture private error text must never enter safe status.',retry_after:1}}};
+   const bytes=new TextEncoder().encode(`event: response.failed\r\ndata: ${JSON.stringify(event)}\r\n\r\n`);
+   return new Response(new ReadableStream({start(controller){for(let i=0;i<bytes.length;i+=7)controller.enqueue(bytes.slice(i,i+7));controller.close();}}),{status:200,headers:{'Content-Type':'text/event-stream'}});
+  }
   const encoder=new TextEncoder();let canceled=false;
   const stream=new ReadableStream({async start(controller){for(let i=0;i<3;i++){await new Promise(r=>setTimeout(r,25));if(canceled)return;controller.enqueue(encoder.encode(`event: test.fixture\ndata: {"sequence":${i}}\n\n`));}if(!canceled)controller.close();},cancel(){canceled=true;canceledStreams++;}});
   return new Response(stream,{status:200,headers:{'Content-Type':'text/event-stream','x-request-id':'test-request-id'}});

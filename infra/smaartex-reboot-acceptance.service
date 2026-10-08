@@ -1,0 +1,22 @@
+[Unit]
+Description=One-shot real host reboot acceptance for Smaartex
+After=smaartex.service smaartex-verify-boot.service
+Requires=smaartex.service
+Wants=smaartex-verify-boot.service
+ConditionPathExists=/srv/smaartex-code/logs/reboot-acceptance-armed.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/smaartex-code
+UMask=0077
+ExecStart=/opt/smaartex-code/scripts/verify-reboot-acceptance.sh --run
+ExecStopPost=/opt/smaartex-code/scripts/verify-reboot-acceptance.sh --finalize
+TimeoutStartSec=23min
+TimeoutStopSec=150
+KillMode=mixed
+Restart=no
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,8 @@
 # Smaartex Code — отчёт о развёртывании
 
-Дата проверки: **7 октября 2026, UTC**. Исходники: `/opt/smaartex-code`. Постоянные данные: `/srv/smaartex-code`.
+Дата проверки: **8 октября 2026, UTC**. Исходники: `/opt/smaartex-code`. Постоянные данные: `/srv/smaartex-code`.
 
-**Платформа развёрнута и работает через защищённый SSH-туннель. Полный Definition of Done ещё не достигнут:** владелец не подтвердил совместимую ChatGPT-plan OAuth-авторизацию; настоящие Codex inference, ротация реальных OAuth tokens и удалённые GitHub push/PR не проверены. Фактический reboot VPS также не выполнялся. Эти проверки отмечены BLOCKED, а не PASS.
+**Платформа развёрнута и работает через защищённый SSH-туннель. Полный Definition of Done ещё не достигнут:** реальный вход ChatGPT и задачи Codex уже проверены; реальная ротация OAuth и продолжение обеих сессий после неё прошли; удалённые GitHub push/PR требуют отдельной авторизации. Фактический reboot VPS также не выполнялся. Эти проверки отмечены BLOCKED, а не PASS.
 
 ## Адрес и первый вход
 
@@ -29,15 +29,15 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 Домен и публичный TLS не настроены. Порты приложения `8080`, preview `8081` и OAuth callback `1455` опубликованы только на `127.0.0.1`. Публичный вход — SSH `22`; PostgreSQL, Docker API, manager и broker admin не доступны извне. Временный HTTP работает внутри SSH-туннеля. Порядок перехода на собственный HTTPS-домен описан в `OPERATIONS.md`.
 
-## Состояние ChatGPT и обязательное действие владельца
+## Состояние ChatGPT
 
-Текущее подключение: **disconnected**, незавершённого login flow нет. API-key billing и fallback на `OPENAI_API_KEY` отсутствуют.
+Текущее подключение: **connected**, официальный SIWC вход завершён владельцем. Два независимых workspace выполнили реальные задачи на GPT-5.5 через единый broker. API-key billing и fallback на `OPENAI_API_KEY` отсутствуют.
 
 Нативный официальный `account/login/start {type:chatgptDeviceCode}` на Codex 0.161.0 действительно выдал Device Code в отдельном защищённом bootstrap HOME; эксперимент отменён без подтверждения владельца. Код в отчёт и общие логи не попадал. Нативный Codex client и его scopes отличаются от документированного SIWC public-client grant. Факт выдачи кода не доказывает доступ к `api.openai.com/v1` с ChatGPT-plan scope; native credentials не используются для production inference.
 
 Поддерживаемый путь реализован явно: **SIWC public-client registration + PKCE**, issued client ID, `resource=https://api.openai.com/v1`, scopes `resource.invoke` и `chatgpt.tokens.use.direct`. Это предусмотренный спецификацией официальный альтернативный путь, не скрытая смена метода авторизации и не API-key fallback.
 
-В интерфейсе откройте **Администрирование → ChatGPT → Sign in with ChatGPT**, подтвердите согласие в браузере и дождитесь возврата на `http://127.0.0.1:1455/auth/callback` через третий SSH forward. После подключения выполните подготовленный live acceptance script по инструкции в `tests/chatgpt-live.mjs`/`OPERATIONS.md`; он проверяет два workspace, реальные действия Codex и обновление credentials. Если `earliest_refresh_at` ещё не наступил, проверка ротации должна дождаться разрешённого времени.
+Вход выполнен через loopback callback `http://127.0.0.1:1455/auth/callback`. Live acceptance подтвердил создание/запуск JavaScript и локальные commits в двух workspace, изоляцию истории и успешные turns после stop/start. Реальная ротация подтверждена: после обновления обоих credentials в 05:49:16 UTC 8 октября прежние сессии A/B выполнили новые команды без повторного login. Предыдущая попытка 7 октября столкнулась с внешним лимитом использования; credential rotation при этом также прошла, а ограничение диагностировано отдельно.
 
 Единственный broker хранит зашифрованную атомарно заменяемую credential record, сериализует refresh и умеет официальный revoke. В рабочие контейнеры передаётся только placeholder. `/status.lastRefreshProof` содержит лишь timestamp и boolean-признаки смены access/refresh token; реальные значения тестам не выдаются.
 
@@ -76,7 +76,7 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 - Shell не достигает broker, platform services, VPS gateway или прямого интернета; npm HTTPS работает через разрешённый egress proxy, произвольные домены отвергаются.
 - В двух репозиториях выполнены настоящие локальные commits под разными авторами. Реальные GitHub accounts ещё не подключены.
 - Создан реальный зашифрованный backup (последний: `/srv/smaartex-code/backups/20261007T220146Z.tar.gpg`, включает исходники, данные и зависимости проектов), выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
-- 11 backend/privacy/RPC тестов и 6 файловых security-тестов пройдены. TypeScript/build checks выполнены; npm audit не сообщил известных vulnerabilities на момент проверки. Это проверка текущего dependency snapshot, а не обещание отсутствия будущих уязвимостей.
+- 31 backend/quota/privacy/backup unit test, 2 теста настоящего Codex runtime и 6 файловых security-тестов пройдены. TypeScript/build checks выполнены; npm audit не сообщил известных vulnerabilities на момент проверки. Это проверка текущего dependency snapshot, а не обещание отсутствия будущих уязвимостей.
 
 Проверена совместимость первой пустой сессии Codex и её архивирование после process restart; реальная локальная история interrupted turn сохраняется (`tests/manager-thread-evidence.json`). Успешный model inference этим не заявляется.
 
@@ -88,21 +88,21 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 ## Приёмочная матрица SPEC.md
 
-PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **21 PASS, 7 BLOCKED, 0 FAIL**.
+PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **25 PASS, 3 BLOCKED, 0 FAIL**.
 
 | ID | Статус | Фактическое доказательство / ограничение |
 |---|---|---|
-| AUTH-01 | **BLOCKED** | Владелец не подтвердил совместимый OAuth; настоящие turns двух workspace не выполнялись. Live script подготовлен. |
-| AUTH-02 | **BLOCKED** | Нет реальной renewable session. Сериализация/ротация проверена на явно обозначенном OAuth fixture, но это не реальная OpenAI rotation. |
+| AUTH-01 | PASS | Реальные GPT-5.5 turns в двух независимых workspace через одну SIWC-авторизацию; созданы и запущены JS-файлы, сделаны local commits. |
+| AUTH-02 | PASS | Центральный broker реально ротировал оба токена; 8 октября обе прежние GPT-5.5 сессии выполнили новые local-tool turns после этой ротации без повторного входа. Evidence: `tests/refresh-live-evidence.json`. |
 | AUTH-03 | PASS | Ни в одном Shell/Agent нет OAuth auth.json, host secrets tree или настоящего access/refresh token; shell не достигает broker. |
 | AUTH-04 | PASS | Нет OPENAI_API_KEY в runtime env и API-key fallback. Production route допускает только validated ChatGPT-plan OAuth. |
-| CTX-01 | **BLOCKED** | Чистый локальный профиль, tool surface и отсутствие imported context проверены; фактический authorized inference/account-context тест ждёт owner OAuth. |
+| CTX-01 | PASS | Реальный authorized inference прошёл с проверенным локальным tool surface, выключенными skills/agents и без импортированных account context; connected privacy audit 10/10. |
 | CTX-02 | PASS | Enforced memories=false, use/generate=false; собственный локальный thread сохранён и resume после process restart работает. |
 | CTX-03 | PASS | Apps/plugins/remote plugins отключены; actual MCP list пуст; project override запрещён и managed constraints подтверждены. |
 | CTX-04 | PASS | Browser/computer/appshots/web search выключены; в реальном outbound capture отсутствуют соответствующие инструменты. |
-| CTX-05 | PASS | Hooks отключены, личные глобальные инструкции/skills не импортировались, host skill discovery выключен. Bundled skill files могут существовать, но в turn catalog не загружаются. |
+| CTX-05 | PASS | Hooks выключены; `skills.include_instructions=false`, `skills.bundled.enabled=false`, actual skills/list пуст. Старый .system sentinel отсутствует в model payload. |
 | CTX-06 | PASS | Hostile project/CLI настройки не ослабили managed requirements; platform также блокирует запрещённые project config до запуска. |
-| CTX-07 | **BLOCKED** | Локальная изоляция A/B, history и capture контекста пройдены; проверка двух реально авторизованных model turns остаётся BLOCKED. |
+| CTX-07 | PASS | Две реальные модели работают с отдельными проектами/историей; собственные markers сохраняются, чужие отсутствуют, чужие thread IDs отвергаются. |
 | CTX-08 | PASS | ChatGPT Settings, memories, plugins и личная среда Mac/iPhone не изменялись; личный CODEX_HOME не импортирован. |
 | CTX-09 | PASS | Preview работает отдельно через UI/browser; Codex browser tools остаются недоступны. |
 | ISO-01 | PASS | Thread A не появляется в списке B; чужой resume запрещён manager до RPC и самим изолированным Codex store. |
@@ -117,11 +117,11 @@ PASS означает выполненную проверку в указанн�
 | PERSIST-02 | **BLOCKED** | Сам VPS не перезагружался: это оборвало бы активный Codex/SSH канал выполнения. Полный restart/recreate платформы пройден; systemd и boot verifier включены. |
 | PREVIEW-01 | PASS | Реальный Vite 8.3.3 на :3000: Chromium выполнил JS через приватный preview; изменение исходного модуля через файловый API доставлено настоящим Vite WebSocket HMR. Текст обновился без навигации/перезагрузки, window-маркер сохранён. Evidence: `tests/vite-preview-evidence.json`. |
 | PREVIEW-02 | PASS | Анонимный доступ/чужой grant/Origin отвергаются, origins разделены, main cookie недоступен проекту. |
-| OPS-01 | PASS | Контролируемый OAuth transport fixture проверил 429, Retry-After, cooldown и возврат к возможности turn без reconnect. Реальная plan quota намеренно не исчерпывалась. |
+| OPS-01 | PASS | Обработаны HTTP429 и обнаруженный реальный quota-error внутри SSE. Лимит inference отделён от OAuth, refresh/GETmodels не сбрасывают cooldown, файлы/Git продолжают работать; поток и cancellation сохраняются. Проверены chunked SSE, отсутствие ложного срабатывания на текст модели и безопасные метаданные. |
 | OPS-02 | PASS | Настоящие encrypted backup, isolated DB restore и восстановление project B с marker/API/Git identity пройдены. |
 | OPS-03 | PASS | Сервисы БД/Docker/broker не публикуются в интернет; app/preview/callback bound только к loopback, публичный порт только SSH. |
 
-Отдельное обязательное поведение «Codex сам создаёт/меняет проект, запускает код, делает commit и PR» пока **BLOCKED** в AI-части: контейнерные tools и локальный Git работают, но реальный model turn и удалённый PR не выдаются за выполненные.
+Codex реально создал и запустил код, сделал local commits и продолжил работу после restart. Браузерный live-тест подтвердил streaming, автоматическое обновление дерева файлов и историю после reload. После реальной ротации оба прежних thread также успешно выполнили новые команды. Удалённый GitHub PR остаётся BLOCKED до отдельного GitHub login и выбора разрешённого репозитория.
 
 ## Хранение данных и защита
 
@@ -164,7 +164,7 @@ systemctl restart smaartex
 
 После загрузки `smaartex-verify-boot.service` автоматически записывает `/srv/smaartex-code/logs/post-boot-latest.json` и отдельный файл по boot ID: health, наличие persistent directories/registry, счётчики БД и факт смены boot ID. Скрипт **не запускает пользовательские workspace**, не читает содержимое чатов/credentials и не выполняет inference. Текущий baseline прошёл с `rebootObserved:false`; это не PASS actual host reboot. После настоящего reboot дополнительно откройте старый проект и выполните `thread/resume`/реальный turn с подключённым ChatGPT.
 
-Оставшиеся действия владельца: установить свой admin password; подтвердить SIWC consent; подключить нужные GitHub accounts и разрешённые репозитории; выполнить live AI/refresh/GitHub tests; провести reboot в согласованное окно; сохранить external backups/key. Публичный домен/TLS добавляются отдельно, не препятствуя безопасной работе через SSH.
+Оставшиеся действия владельца: подключить нужные GitHub accounts и разрешённые репозитории; выполнить remote GitHub tests; провести reboot в согласованное окно; сохранить external backups/key. Публичный домен/TLS добавляются отдельно, не препятствуя безопасной работе через SSH.
 
 ## Официальные источники и дополнительные документы
 
@@ -181,3 +181,9 @@ systemctl restart smaartex
 ## Единое техническое имя
 
 Технический идентификатор приложения, OAuth `agent_name_hint`, Codex `clientInfo.name`, HTTP attribution, имя PostgreSQL database и database role — `smaartex-code`. Замена внесена во все действующие исходники, конфигурацию, скрипты, тесты и спецификацию. Выполнено переименование существующих объектов PostgreSQL, их OID и данные сохранены; пароли пользователей и действующий веб-сеанс проверены после переноса. Для входа в ChatGPT следует обновить страницу админки и создать новую OAuth-ссылку.
+
+## Совместимость чистого режима с моделями
+
+Реальная приёмка выявила два поведения Codex 0.161.0: model metadata GPT-6.1-Sol принудительно добавляет дополнительные инструменты, а встроенное расширение skills может обходить один лишь skip-host-discovery flag. Первый неподходящий запрос был заблокирован broker до inference. Применены явные `agents.enabled=false`, `skills.include_instructions=false`, `skills.bundled.enabled=false`, runtime skills audit и независимый wire guard. Модели вне проверенного classic-набора не предлагаются и не принимаются backend. GPT-5.5 по умолчанию проверен настоящими запросами и в браузере; GPT-5.4 прошёл capture-совместимость, что само по себе не подтверждает entitlement.
+
+Новые evidence: `tests/connected-privacy-evidence.json` (10 PASS), `tests/chatgpt-live-evidence.json`, `tests/browser-codex-live-evidence.json` (6 PASS), `tests/codex-model-compatibility-evidence.json`. Ротация имеет отдельный файл `tests/refresh-live-evidence.json`.

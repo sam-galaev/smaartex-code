@@ -8,6 +8,15 @@ allow_login_shell = false
 check_for_update_on_startup = false
 project_doc_max_bytes = 0
 
+[agents]
+enabled = false
+
+[skills]
+include_instructions = false
+
+[skills.bundled]
+enabled = false
+
 [memories]
 use_memories = false
 generate_memories = false

@@ -1,0 +1,169 @@
+{
+  "date": "2026-10-07T22:43:51.828Z",
+  "codexVersion": "0.161.0",
+  "sourceTag": "rust-v0.161.0",
+  "sourceCommit": "979011409de0a60b52f179721948e65531d26144",
+  "model": "gpt-6.1-sol",
+  "scope": "isolated localhost capture only; production unmodified; no credentials read; no inference",
+  "original": {
+    "toolMode": "code_mode_only",
+    "multiAgentVersion": "v2",
+    "experimentalSupportedTools": [
+      "send_user_message_async",
+      "clock"
+    ],
+    "modelMessagesSha256": "beadfef0301d4a72d37687d412474771a5dd21fd06c8811a024a6de6a10a0b77",
+    "instructionsTemplateSha256": "e1bdd4f8f0df4b20f4a0ffc8a861ce819df45325d8cecdfb92e80379cf8d142e"
+  },
+  "cases": [
+    {
+      "name": "official_metadata_baseline",
+      "patch": {},
+      "catalogRequired": "file:///etc/codex/models.json",
+      "cliProjectOverrideAttempted": false,
+      "modelMessagesPreserved": true,
+      "wireBaseInstructionsPreserved": false,
+      "wireInstructionsSha256": "eb045d78d273107348b0300c01d29b7552d622abbc6faf81b3ec55359aa9950c",
+      "bodyKeys": [
+        "model",
+        "stream",
+        "input",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "store",
+        "include",
+        "prompt_cache_key",
+        "text",
+        "client_metadata"
+      ],
+      "baseInstructionsTransport": "developer_message",
+      "effectiveFeaturesDisabled": 29,
+      "agentsDisabled": true,
+      "mcpCount": 0,
+      "skillCount": 0,
+      "bundledSkillsDisabled": true,
+      "toolDefinitions": [
+        {
+          "name": "functions.exec",
+          "type": "custom",
+          "async": null
+        },
+        {
+          "name": "functions.wait",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "functions.request_user_input",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "functions.request_user_input_async",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "clock.sleep",
+          "type": "function",
+          "async": null
+        }
+      ],
+      "wirePolicyAccepted": false,
+      "auditedTools": [],
+      "policyError": "Privacy policy violation: unsupported tool",
+      "externalContextMarkersAbsent": true,
+      "containsCodeModeNamespace": true,
+      "containsCollaborationNamespace": false,
+      "modelCatalogCount": 8,
+      "getRequests": [],
+      "secondInputTypes": [
+        "additional_tools",
+        "message"
+      ],
+      "secondWirePolicyAccepted": false,
+      "secondPolicyError": "Privacy policy violation: unsupported tool"
+    },
+    {
+      "name": "immutable_direct_no_delegation_no_experimental_tools",
+      "patch": {
+        "tool_mode": "direct",
+        "multi_agent_version": "disabled",
+        "experimental_supported_tools": []
+      },
+      "catalogRequired": "file:///etc/codex/models.json",
+      "cliProjectOverrideAttempted": true,
+      "modelMessagesPreserved": true,
+      "wireBaseInstructionsPreserved": false,
+      "wireInstructionsSha256": "eb045d78d273107348b0300c01d29b7552d622abbc6faf81b3ec55359aa9950c",
+      "bodyKeys": [
+        "model",
+        "stream",
+        "input",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "store",
+        "include",
+        "prompt_cache_key",
+        "text",
+        "client_metadata"
+      ],
+      "baseInstructionsTransport": "developer_message",
+      "effectiveFeaturesDisabled": 29,
+      "agentsDisabled": true,
+      "mcpCount": 0,
+      "skillCount": 0,
+      "bundledSkillsDisabled": true,
+      "toolDefinitions": [
+        {
+          "name": "functions.exec_command",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "functions.write_stdin",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "functions.request_user_input",
+          "type": "function",
+          "async": null
+        },
+        {
+          "name": "functions.apply_patch",
+          "type": "custom",
+          "async": null
+        },
+        {
+          "name": "functions.view_image",
+          "type": "function",
+          "async": null
+        }
+      ],
+      "wirePolicyAccepted": true,
+      "auditedTools": [
+        "apply_patch",
+        "exec_command",
+        "request_user_input",
+        "view_image",
+        "write_stdin"
+      ],
+      "policyError": null,
+      "externalContextMarkersAbsent": true,
+      "containsCodeModeNamespace": true,
+      "containsCollaborationNamespace": false,
+      "modelCatalogCount": 8,
+      "getRequests": [],
+      "secondInputTypes": [
+        "additional_tools",
+        "message"
+      ],
+      "secondWirePolicyAccepted": true
+    }
+  ],
+  "productionChanged": false,
+  "realInferenceAttempted": false
+}

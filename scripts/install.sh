@@ -46,9 +46,10 @@ install -m 0644 infra/smaartex.service /etc/systemd/system/
 install -m 0644 infra/smaartex-backup.service /etc/systemd/system/
 install -m 0644 infra/smaartex-backup.timer /etc/systemd/system/
 install -m 0644 infra/smaartex-verify-boot.service /etc/systemd/system/
+install -m 0644 infra/smaartex-reboot-acceptance.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now smaartex-firewall.service smaartex.service smaartex-backup.timer
 scripts/healthcheck.sh
 scripts/verify-after-boot.sh --baseline
-systemctl enable smaartex-verify-boot.service
+systemctl enable smaartex-verify-boot.service smaartex-reboot-acceptance.service
 echo 'Create administrator: /opt/smaartex-code/scripts/create-admin.sh'

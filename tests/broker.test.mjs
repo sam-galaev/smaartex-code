@@ -33,3 +33,12 @@ test('vault encrypts atomically, preserves rotated pair, and rejects tampering',
     const blob=JSON.parse(await fs.readFile(path.join(dir,'vault/oauth-record'),'utf8'));blob.tag=randomBytes(16).toString('base64');await fs.writeFile(path.join(dir,'vault/oauth-record'),JSON.stringify(blob));await assert.rejects(()=>v.load());
   }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test('wire policy rejects automatic skill catalogs in privileged instructions, preserving user code',()=>{
+  for(const patch of [
+    {instructions:'<skills_instructions>unrequested catalog</skills_instructions>'},
+    {input:[{role:'developer',content:[{type:'input_text',text:'<skills_instructions>unrequested catalog</skills_instructions>'}]}]}
+  ]) assert.throws(()=>validateResponseRequest({...request(),...patch}),/automatic skills instructions/);
+  const user=request();user.input=[{role:'user',content:'My source code contains <skills_instructions> as a literal.'}];
+  assert.doesNotThrow(()=>validateResponseRequest(user));
+});

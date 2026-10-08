@@ -1,0 +1,587 @@
+{
+  "date": "2026-10-07T22:13:37.118984+00:00",
+  "mode": "isolated-official-codex-0.161.0-capture-no-inference-no-credentials",
+  "source": "/tmp/smaartex-research/codex",
+  "finding": "Model metadata can override disabled tool feature flags; app-server HostSkillProvider can override skip_host_skill_discovery. Keep fail-closed broker and use verified policy-compatible model with bundled skills explicitly disabled.",
+  "tests": [
+    {
+      "description": "Original managed policy, gpt-6.1-sol",
+      "requests": [
+        {
+          "model": "gpt-6.1-sol",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice"
+          ],
+          "tools": [],
+          "inputTypes": [
+            "additional_tools",
+            "message"
+          ],
+          "additionalTools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec"
+                },
+                {
+                  "type": "function",
+                  "name": "wait"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input_async"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "collaboration",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "followup_task"
+                },
+                {
+                  "type": "function",
+                  "name": "interrupt_agent"
+                },
+                {
+                  "type": "function",
+                  "name": "list_agents"
+                },
+                {
+                  "type": "function",
+                  "name": "send_message"
+                },
+                {
+                  "type": "function",
+                  "name": "spawn_agent"
+                },
+                {
+                  "type": "function",
+                  "name": "wait_agent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "model": "gpt-6.1-sol",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice"
+          ],
+          "tools": [],
+          "inputTypes": [
+            "additional_tools",
+            "message"
+          ],
+          "additionalTools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec"
+                },
+                {
+                  "type": "function",
+                  "name": "wait"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input_async"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "collaboration",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "followup_task"
+                },
+                {
+                  "type": "function",
+                  "name": "interrupt_agent"
+                },
+                {
+                  "type": "function",
+                  "name": "list_agents"
+                },
+                {
+                  "type": "function",
+                  "name": "send_message"
+                },
+                {
+                  "type": "function",
+                  "name": "spawn_agent"
+                },
+                {
+                  "type": "function",
+                  "name": "wait_agent"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "Add agents.enabled=false, gpt-6.1-sol",
+      "requests": [
+        {
+          "model": "gpt-6.1-sol",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice"
+          ],
+          "tools": [],
+          "inputTypes": [
+            "additional_tools",
+            "message"
+          ],
+          "additionalTools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec"
+                },
+                {
+                  "type": "function",
+                  "name": "wait"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input_async"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "model": "gpt-6.1-sol",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice"
+          ],
+          "tools": [],
+          "inputTypes": [
+            "additional_tools",
+            "message"
+          ],
+          "additionalTools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec"
+                },
+                {
+                  "type": "function",
+                  "name": "wait"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input"
+                },
+                {
+                  "type": "function",
+                  "name": "request_user_input_async"
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "Add agents.enabled=false, gpt-5.4",
+      "requests": [
+        {
+          "model": "gpt-5.4",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [
+            "skill-creator",
+            "skill-installer",
+            "<skills_instructions>",
+            "imagegen/SKILL.md"
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        },
+        {
+          "model": "gpt-5.4",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [
+            "skill-creator",
+            "skill-installer",
+            "<skills_instructions>",
+            "imagegen/SKILL.md"
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        }
+      ]
+    },
+    {
+      "description": "Add agents.enabled=false, skills.include_instructions=false, skills.bundled.enabled=false, gpt-5.4",
+      "requests": [
+        {
+          "model": "gpt-5.4",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        },
+        {
+          "model": "gpt-5.4",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        }
+      ]
+    },
+    {
+      "description": "Add agents.enabled=false, skills.include_instructions=false, skills.bundled.enabled=false, gpt-5.5",
+      "skillsList": {
+        "count": 0,
+        "enabled": 0,
+        "errorCount": 0
+      },
+      "requests": [
+        {
+          "model": "gpt-5.5",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "custom",
+              "name": "apply_patch"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        },
+        {
+          "model": "gpt-5.5",
+          "topLevelKeys": [
+            "client_metadata",
+            "include",
+            "input",
+            "instructions",
+            "model",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+            "reasoning",
+            "store",
+            "stream",
+            "text",
+            "tool_choice",
+            "tools"
+          ],
+          "skillContextPresent": [],
+          "tools": [
+            {
+              "type": "function",
+              "name": "exec_command"
+            },
+            {
+              "type": "function",
+              "name": "write_stdin"
+            },
+            {
+              "type": "function",
+              "name": "request_user_input"
+            },
+            {
+              "type": "custom",
+              "name": "apply_patch"
+            },
+            {
+              "type": "function",
+              "name": "view_image"
+            }
+          ],
+          "inputTypes": [
+            "message"
+          ],
+          "additionalTools": []
+        }
+      ]
+    }
+  ],
+  "sourceReferences": [
+    "codex-rs/core/src/tools/mod.rs: requested_tool_mode prioritizes model_info.tool_mode",
+    "codex-rs/core/src/config/mod.rs: multi_agent_version_for_model; agents.enabled=false override",
+    "codex-rs/models-manager/models.json: gpt-6.1-sol tool_mode code_mode_only and multi_agent_version v2",
+    "codex-rs/app-server/src/extensions.rs: HostSkillProvider always installed",
+    "codex-rs/config/src/skills_config.rs: include_instructions and bundled.enabled controls"
+  ],
+  "sourceTag": "rust-v0.161.0",
+  "binaryVersion": "codex-cli 0.161.0"
+}

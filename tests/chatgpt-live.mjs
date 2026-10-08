@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import Docker from 'dockerode';
 import WebSocket from 'ws';
+import {classifyInferenceLimit} from '../services/auth-broker/quota.mjs';
 
 const run=promisify(execFile),docker=new Docker();
 const base=process.env.APP_PUBLIC_URL||'http://127.0.0.1:8080';
@@ -19,7 +20,7 @@ async function record(id,status,detail,metadata={}){report.results.push({id,stat
 class Client {
   constructor(username,password){this.username=username;this.password=password;this.cookie='';this.csrf='';}
   async request(route,method='GET',body){const response=await fetch(base+route,{method,headers:{origin,...(this.cookie?{cookie:this.cookie}:{}),...(this.csrf?{'x-csrf-token':this.csrf}:{}),...(body!==undefined?{'content-type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(90000)});let data={};try{data=await response.json();}catch{}return {status:response.status,data,headers:response.headers};}
-  async ok(route,method='GET',body){const response=await this.request(route,method,body);if(response.status>=300)throw Object.assign(new Error(`Authenticated API returned HTTP ${response.status}`),{safeStatus:response.status});return response.data;}
+  async ok(route,method='GET',body){const response=await this.request(route,method,body);if(response.status>=300)throw Object.assign(new Error(`Authenticated API returned HTTP ${response.status}`),{safeStatus:response.status,blockedQuota:response.status===429,safeErrorCode:response.status===429?'provider_limit':undefined});return response.data;}
   async login(){const response=await this.request('/api/auth/login','POST',{username:this.username,password:this.password});if(response.status!==200)throw new Error('Acceptance profile login failed');this.cookie=response.headers.get('set-cookie').split(';')[0];this.csrf=response.data.csrfToken;this.password=undefined;clients.push(this);}
   async turn(workspace,thread,text,model){
     const socket=new WebSocket(base.replace(/^http/,'ws')+`/ws/workspaces/${workspace}/codex`,{headers:{cookie:this.cookie,origin},maxPayload:16*1024*1024});
@@ -34,12 +35,13 @@ class Client {
       if(message.method==='turn/completed'&&p.turn?.id){completed.set(p.turn.id,p.turn);if(p.turn.id===turnId)completeResolve(p.turn);}
     });
     socket.on('error',()=>completeReject(new Error('Authenticated Codex WebSocket failed')));
+    socket.on('close',()=>completeReject(new Error('Authenticated Codex WebSocket closed before completion')));
     try{
       await new Promise((resolve,reject)=>{socket.once('open',resolve);socket.once('error',()=>reject(new Error('Cannot open authenticated Codex WebSocket')));});
       const accepted=await this.ok(`/api/workspaces/${workspace}/codex/threads/${thread.id}/turn`,'POST',{text,requestId:randomUUID(),...(model?{model}:{})});
       turnId=accepted.turn?.id;if(!turnId)throw new Error('Real Codex did not return a turn identifier');
       if(completed.has(turnId))completeResolve(completed.get(turnId));
-      const turn=await completion;if(turn.status!=='completed')throw new Error('Real Codex turn did not complete successfully');
+      const turn=await completion;if(turn.status!=='completed'){const text=String(turn.error?.message||'');const status=text.match(/status (\d{3})/i);const info=turn.error?.codexErrorInfo,code=typeof info==='string'?info:info&&Object.keys(info)[0],limit=classifyInferenceLimit({...turn.error,code});throw Object.assign(new Error('Real Codex turn did not complete successfully'),{safeTurnStatus:turn.status,safePolicyRejected:text.includes('Privacy policy violation'),safeUpstreamStatus:status?Number(status[1]):undefined,blockedQuota:!!limit,safeErrorCode:limit?.error});}
       return {output,turnId};
     }finally{clearTimeout(timer);socket.close();}
   }
@@ -50,9 +52,10 @@ try{
   const admin=new Client('acceptance-admin',fixture.password);await admin.login();
   const initial=await admin.ok('/api/admin/openai/status');
   if(initial.status!=='connected'){
-    await record('AUTH-01','BLOCKED','The owner has not completed a compatible ChatGPT-plan authorization; no inference attempted.',{brokerStatus:initial.status});
-    await record('AUTH-02','BLOCKED','A connected renewable ChatGPT-plan session is required to test token rotation.');
-    await record('CODEX-LOCAL-TOOLS','BLOCKED','Real code creation, execution and commits require the owner ChatGPT authorization.');
+    const limited=['usage_limit','rate_limited'].includes(initial.status);
+    await record('AUTH-01','BLOCKED',limited?'ChatGPT authorization remains connected, but a provider inference limit is active; retry after its cooldown.':'The owner has not completed a compatible ChatGPT-plan authorization; no inference attempted.',{brokerStatus:initial.status,errorCode:limited?initial.status==='usage_limit'?'chatgpt_usage_limit':'chatgpt_rate_limit':undefined});
+    await record('AUTH-02','BLOCKED',limited?'Provider inference limits prevent the post-refresh turn proof; credentials do not need to be replaced.':'A connected renewable ChatGPT-plan session is required to test token rotation.');
+    await record('CODEX-LOCAL-TOOLS','BLOCKED',limited?'Provider inference quota is required for real local tool acceptance.':'Real code creation, execution and commits require the owner ChatGPT authorization.');
     process.exitCode=2;
   }else{
     const health=await admin.ok('/api/admin/system/health');
@@ -117,7 +120,7 @@ try{
   }
 }catch(error){
   if(error.blockedCapacity){await record('AUTH-01','BLOCKED','Two acceptance workspace slots are required. Existing owner workspaces were left running; stop them explicitly before retrying this test.');await record('AUTH-02','BLOCKED','The two-workspace acceptance prerequisite could not run because runtime capacity is occupied.');process.exitCode=2;}
-  else{await record('CHATGPT-LIVE','FAIL','Real acceptance did not complete. Inspect the authenticated workspace UI; no model payload, credentials or raw upstream error were logged.',{httpStatus:Number.isInteger(error.safeStatus)?error.safeStatus:undefined});process.exitCode=1;}
+  else{await record('CHATGPT-LIVE',error.blockedQuota?'BLOCKED':'FAIL',error.blockedQuota?'The ChatGPT provider reported an inference usage/rate limit; OAuth authorization may still be connected. Retry after the provider cooldown.':'Real acceptance did not complete. Inspect the authenticated workspace UI; no model payload, credentials or raw upstream error were logged.',{httpStatus:Number.isInteger(error.safeStatus)?error.safeStatus:undefined,turnStatus:error.safeTurnStatus,privacyRejected:error.safePolicyRejected,upstreamStatus:error.safeUpstreamStatus,errorCode:error.safeErrorCode});process.exitCode=error.blockedQuota?2:1;}
 }finally{
   for(const {client,workspace}of cleanup.reverse())await client.ok(`/api/workspaces/${workspace}/stop`,'POST',{}).catch(async()=>{await record('ACCEPTANCE-CLEANUP','FAIL','A test workspace could not be returned to its original stopped state; stop that acceptance workspace in the dashboard.');process.exitCode=1;});
   for(const client of clients)await client.request('/api/auth/logout','POST',{}).catch(()=>{});

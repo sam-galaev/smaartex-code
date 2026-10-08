@@ -7,7 +7,8 @@ import {randomBytes, randomUUID, createHash, createPublicKey, verify, timingSafe
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {Vault} from './vault.mjs';
-import {validateResponseRequest} from './policy.mjs';
+import {validateResponseRequest, WirePolicyError} from './policy.mjs';
+import {classifyInferenceLimit,InferenceLimitState,QuotaSseObserver} from './quota.mjs';
 
 const DIR = process.env.SECRET_DIR || '/data';
 const ADMIN_PORT = Number(process.env.BROKER_ADMIN_PORT || 8082);
@@ -24,7 +25,8 @@ if(adminKey.length < 32) throw new Error('Broker admin key too short');
 const vault = new Vault(DIR, process.env.VAULT_KEY_FILE || '/run/secrets/vault_key');
 await vault.init();
 let record = await vault.load(), pending = null, device = null, refreshPromise = null, authGeneration = 0;
-let registration = null, refreshFailures = 0, nextRefreshAttempt = 0, rateLimitUntil = 0;
+let registration = null, refreshFailures = 0, nextRefreshAttempt = 0;
+const inferenceLimits=new InferenceLimitState();
 try {registration=JSON.parse(await fs.readFile(path.join(DIR,'registration.json'),'utf8'));} catch(err) {if(err.code!=='ENOENT')throw err;}
 let state = record ? 'connected' : 'disconnected', lastError = null, lastAudit = null;
 let deviceCompatibility = 'Native Codex Device Code grants are not assumed compatible with SIWC direct inference. Official PKCE is available.';
@@ -34,7 +36,7 @@ catch(e) {if(e.code!=='ENOENT')throw e;hostId=`urn:uuid:${randomUUID()}`;await v
 
 function json(res, code, value) {res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));}
 async function body(req, limit=32*1024*1024) {let size=0, chunks=[];for await(const c of req){size+=c.length;if(size>limit)throw new Error('Request too large');chunks.push(c);}return chunks.length?JSON.parse(Buffer.concat(chunks).toString()):{};}
-function safeStatus() {if(state==='rate_limited'&&record&&Date.now()>=rateLimitUntil){state='connected';lastError=null;}return {status:state,connected:!!record&&state!=='reconnect_required',mode:record?'siwc':null,email:record?.email??registration?.email??null,plan:record?.plan??null,lastRefresh:record?.last_refresh??null,lastRefreshProof:record?.refresh_proof??null,expiresAt:record?.expires_at??null,nextRefresh:record?.expires_at?new Date(Math.max(Date.parse(record.expires_at)-120000,record.earliest_refresh_at||0,nextRefreshAttempt)).toISOString():null,retryAt:state==='rate_limited'?new Date(rateLimitUntil).toISOString():null,error:lastError,deviceCompatibility,pendingMode:pending?'siwc':device?'device':null,privacyAudit:lastAudit};}
+function safeStatus() {const limit=record&&state!=='reconnect_required'?inferenceLimits.snapshot():null;return {status:limit?.status||state,credentialStatus:state,connected:!!record&&state!=='reconnect_required',mode:record?'siwc':null,email:record?.email??registration?.email??null,plan:record?.plan??null,lastRefresh:record?.last_refresh??null,lastRefreshProof:record?.refresh_proof??null,expiresAt:record?.expires_at??null,earliestRefreshAt:record?.earliest_refresh_at?new Date(record.earliest_refresh_at).toISOString():null,nextRefresh:record?.expires_at?new Date(Math.max(Date.parse(record.expires_at)-120000,record.earliest_refresh_at||0,nextRefreshAttempt)).toISOString():null,retryAt:limit?.retryAt||null,error:limit?.error||lastError,deviceCompatibility,pendingMode:pending?'siwc':device?'device':null,privacyAudit:lastAudit};}
 function authorize(req) {const a=Buffer.from(req.headers.authorization||''), b=Buffer.from(`Bearer ${adminKey}`);return a.length===b.length&&timingSafeEqual(a,b);}
 function safeError(code,message) {const e=new Error(message);e.safeCode=code;return e;}
 async function fetchJson(url, options={}) {const response=await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(30000)});let data;try{data=await response.json();}catch{data={};}if(!response.ok)throw safeError(data.error === 'invalid_grant'?'invalid_grant':`upstream_${response.status}`,'OpenAI authorization request failed');return data;}
@@ -118,7 +120,7 @@ async function disconnect() {
   await cancel();if(refreshPromise)await refreshPromise.catch(()=>{});
   let revoked=!record;
   await vault.withLock(async()=>{record=await vault.load();if(record){try{const d=await fetchJson(`${ISSUER}/.well-known/openid-configuration`);const u=new URL(d.revocation_endpoint);if(u.origin!==ISSUER)throw new Error('Invalid revocation origin');const r=await fetch(u,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:record.refresh_token,token_type_hint:'refresh_token',client_id:record.client_id})});revoked=r.status===200;}catch{revoked=false;}}
-    await vault.clear();record=null;state='disconnected';lastError=revoked?null:'remote_revocation_not_confirmed';});return {status:state,remoteRevocationConfirmed:revoked};
+    await vault.clear();record=null;state='disconnected';inferenceLimits.clear();lastError=revoked?null:'remote_revocation_not_confirmed';});return {status:state,remoteRevocationConfirmed:revoked};
 }
 
 http.createServer(async(req,res)=>{
@@ -158,6 +160,8 @@ http.createServer(async(req,res)=>{
   const pathOnly=req.url;
   if(!((req.method==='GET'&&pathOnly==='/v1/models')||(req.method==='POST'&&pathOnly==='/v1/responses')))return json(res,403,{error:{message:'Endpoint not permitted',type:'access_denied'}});
   if(state==='reconnect_required'||!record)return json(res,503,{error:{message:'Connect ChatGPT in Smaartex administration',type:'chatgpt_disconnected'}});
+  const limited=req.method==='POST'?inferenceLimits.snapshot():null;
+  if(limited){res.setHeader('Retry-After',String(Math.max(1,Math.ceil((Date.parse(limited.retryAt)-Date.now())/1000))));return json(res,429,{error:{message:limited.status==='usage_limit'?'ChatGPT plan usage limit reached; retry after the cooldown.':'ChatGPT rate limit reached; retry after the cooldown.',type:limited.status,code:limited.error},retryAt:limited.retryAt});}
   const abort=new AbortController();res.on('close',()=>abort.abort());
   try{
     let outgoing;
@@ -165,16 +169,24 @@ http.createServer(async(req,res)=>{
       if(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity')return json(res,415,{error:{message:'Compressed requests are disabled by privacy policy'}});
       const checked=validateResponseRequest(await body(req));outgoing=JSON.stringify(checked.body);lastAudit={checkedAt:new Date().toISOString(),toolNames:checked.toolNames,passed:true};
     }
+    const requestRevision=inferenceLimits.revision,requestGeneration=authGeneration;
     const current=await refresh();
     const headers={'Authorization':`Bearer ${current.access_token}`,'Accept':req.method==='POST'?'text/event-stream':'application/json','Content-Type':'application/json','User-Agent':'smaartex-code/1.0.0','originator':APP_NAME};
     const upstream=await fetch(RESOURCE+pathOnly.slice(3),{method:req.method,headers,body:outgoing,redirect:'error',signal:abort.signal});
-    if(upstream.status===401){state='reconnect_required';lastError='upstream_unauthorized';}
-    else if(upstream.status===429){state='rate_limited';lastError='chatgpt_usage_limit';const retry=upstream.headers.get('retry-after');const delay=retry&&Number.isFinite(Number(retry))?Number(retry)*1000:retry?Date.parse(retry)-Date.now():60000;rateLimitUntil=Date.now()+Math.max(1000,Number.isFinite(delay)?delay:60000);}
-    else if(upstream.ok){state='connected';lastError=null;}
+    if(upstream.status===401&&requestGeneration===authGeneration&&record){state='reconnect_required';lastError='upstream_unauthorized';}
+    else if(upstream.status===429&&requestGeneration===authGeneration&&record)inferenceLimits.note(classifyInferenceLimit({code:'rate_limit_exceeded'},{retryAfter:upstream.headers.get('retry-after')}));
+    // HTTP 2xx alone cannot establish inference success: SSE may still carry
+    // an explicit provider error. It also must not overwrite credential state.
     const responseHeaders={'Content-Type':upstream.headers.get('content-type')||'application/json','Cache-Control':'no-store','X-Accel-Buffering':'no'};
     for(const name of ['x-request-id','retry-after','x-ratelimit-remaining-requests','x-ratelimit-reset-requests'])if(upstream.headers.has(name))responseHeaders[name]=upstream.headers.get(name);
-    res.writeHead(upstream.status,responseHeaders);if(upstream.body)await pipeline(Readable.fromWeb(upstream.body),res);else res.end();
-  }catch(err){if(abort.signal.aborted)return;if(res.headersSent){res.destroy();return;}const policy=!err.safeCode&&/Privacy|Invalid|SIWC/.test(err.message);if(policy)lastAudit={checkedAt:new Date().toISOString(),passed:false};json(res,policy?403:503,{error:{message:policy?err.message:'ChatGPT inference unavailable; check administrator connection status',type:policy?'privacy_policy_violation':err.safeCode||'broker_unavailable'}});}
+    res.writeHead(upstream.status,responseHeaders);
+    if(upstream.body){
+      if(req.method==='POST'&&upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream')){
+        const observer=new QuotaSseObserver({onLimit:limit=>{if(requestGeneration===authGeneration&&record)inferenceLimits.note(limit);},onCompleted:()=>{if(requestGeneration===authGeneration&&record)inferenceLimits.completed(requestRevision);}});
+        await pipeline(Readable.fromWeb(upstream.body),observer,res);
+      }else await pipeline(Readable.fromWeb(upstream.body),res);
+    }else res.end();
+  }catch(err){if(abort.signal.aborted)return;if(res.headersSent){res.destroy();return;}const policy=err instanceof WirePolicyError;if(policy)lastAudit={checkedAt:new Date().toISOString(),passed:false,reason:err.message};json(res,policy?403:503,{error:{message:policy?err.message:'ChatGPT inference unavailable; check administrator connection status',type:policy?'privacy_policy_violation':err.safeCode||'broker_unavailable'}});}
 }).listen(INFERENCE_PORT,'0.0.0.0');
 
 setInterval(()=>{if(record&&state!=='reconnect_required')refresh().catch(()=>{});},60000).unref();

@@ -1,23 +1,38 @@
 {
-  "date": "2026-10-07T21:27:32.360Z",
+  "date": "2026-10-07T22:26:49.707Z",
   "mode": "live-not-fixture",
-  "realInferenceAttempted": false,
+  "realInferenceAttempted": true,
   "results": [
     {
       "id": "AUTH-01",
-      "status": "BLOCKED",
-      "detail": "The owner has not completed a compatible ChatGPT-plan authorization; no inference attempted.",
-      "brokerStatus": "disconnected"
+      "status": "PASS",
+      "detail": "Two independent workspace app-servers completed real ChatGPT-plan turns through one central broker."
+    },
+    {
+      "id": "CODEX-LOCAL-TOOLS",
+      "status": "PASS",
+      "detail": "In both workspaces Codex created JavaScript, executed it and made a real local Git commit under the configured identity."
+    },
+    {
+      "id": "ISO-01-02",
+      "status": "PASS",
+      "detail": "Persisted real Codex histories contain only their own markers; foreign thread identifiers are rejected."
     },
     {
       "id": "AUTH-02",
       "status": "BLOCKED",
-      "detail": "A connected renewable ChatGPT-plan session is required to test token rotation."
+      "detail": "No new refresh occurred. The broker respects earliest_refresh_at; retry when provider refresh timing permits.",
+      "nextRefresh": "2026-10-07T23:03:03.000Z"
     },
     {
-      "id": "CODEX-LOCAL-TOOLS",
+      "id": "PERSIST-CODEX",
+      "status": "PASS",
+      "detail": "Both real Codex histories resumed successfully after stopping and restarting their workspace containers."
+    },
+    {
+      "id": "GIT-02",
       "status": "BLOCKED",
-      "detail": "Real code creation, execution and commits require the owner ChatGPT authorization."
+      "detail": "Remote GitHub push and PR still require separately authorized GitHub identities; this test does not initiate remote writes."
     }
   ]
 }

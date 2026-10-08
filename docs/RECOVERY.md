@@ -71,3 +71,28 @@ Registry/workspace directories берутся из выбранного архи
 Для переносимого bootstrap сохраняйте также исходники с lockfiles, закреплённые версии/digests images, спецификацию и отчёт. Наличие только `/var/lib/docker` не заменяет backup persistent directories.
 
 The encrypted archive also includes `/opt/smaartex-code` source, lockfiles and deployment configuration, excluding `node_modules`, `.next`, vendor binaries and Git object storage. A fresh VPS can extract this source into a private staging directory and install the pinned dependencies. `restore.sh` restores data and runtime configuration while retaining the currently installed application source; use the source revision from the archive when recovering a matching older release.
+
+## Однократная приёмка после реального reboot
+
+`scripts/verify-reboot-acceptance.sh` не перезагружает VPS. Режим `--prepare` выполняет read-only проверку, сохраняет текущий kernel boot ID и ставит root-only marker для **одной** будущей проверки. Нужен ранее успешный `tests/refresh-live.mjs`; текущие OAuth credentials скрипт не читает. Подготовка и установка unit выполняются отдельно от решения о reboot:
+
+```sh
+install -m 0644 /opt/smaartex-code/infra/smaartex-reboot-acceptance.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable smaartex-reboot-acceptance.service
+/opt/smaartex-code/scripts/verify-reboot-acceptance.sh --prepare
+/opt/smaartex-code/scripts/verify-reboot-acceptance.sh --check
+```
+
+`--check` не запускает модели и не меняет предыдущий результат. На том же boot ID `--run` возвращает `NOT_RUN` и оставляет marker; это не подтверждение reboot. После отдельно выполненной настоящей перезагрузки systemd дождётся платформы, проверит сохранность данных и выполнит существующий `tests/refresh-live.mjs` без `--wait`: старые сессии A/B должны реально выполнить прежние Node smoke programs. Новая OAuth-авторизация не создаётся; используется уже подтверждённая ротация. Занятые пользовательские workspace не останавливаются, а тестовые возвращаются в исходное состояние существующим acceptance-скриптом.
+
+Проверка ограничена таймаутами. После реального завершённого, неуспешного или прерванного прогона marker снимается; повторные загрузки не вызывают новые model requests. `ExecStopPost` сохраняет `FAIL` при прерывании, если основной процесс не успел записать результат. При принудительном завершении состояние тестовых runtime помечается `UNCONFIRMED` и требует проверки; успех в таком случае не заявляется.
+
+Результат: `/opt/smaartex-code/tests/reboot-live-evidence.json`; закрытая копия и логи: `/srv/smaartex-code/logs/reboot-acceptance-*`. В них нет OAuth tokens, паролей или raw model transcripts. Проверить после повторного SSH-подключения:
+
+```sh
+cat /opt/smaartex-code/tests/reboot-live-evidence.json
+systemctl status smaartex-reboot-acceptance.service --no-pager
+```
+
+Fixture-тесты механизма не являются live-приёмкой: `python3 /opt/smaartex-code/tests/reboot-acceptance.test.py`. Изменение `DEPLOYMENT_REPORT.md` на `PERSIST-02 PASS` допустимо только после результата `PASS` с различающимися реальными boot ID и успешной новой inference в обеих существующих сессиях.

@@ -1,0 +1,31 @@
+{
+  "date": "2026-10-07T22:37:31.855Z",
+  "mode": "live-not-fixture",
+  "realInferenceAttempted": true,
+  "results": [
+    {
+      "id": "AUTH-02-ROTATION",
+      "status": "PASS",
+      "detail": "The central broker reports a real post-acceptance refresh with both credentials rotated.",
+      "refreshedAt": "2026-10-07T22:59:09.419Z"
+    },
+    {
+      "id": "AUTH-02",
+      "status": "FAIL",
+      "detail": "Real post-refresh turn did not complete successfully",
+      "turnStatus": "failed"
+    }
+  ],
+  "refreshSchedule": {
+    "earliestRefreshAt": "2026-10-07T22:59:03.000Z",
+    "nextRefresh": "2026-10-07T23:03:03.000Z",
+    "attemptNotBefore": "2026-10-07T22:59:08.000Z"
+  },
+  "refreshProof": {
+    "at": "2026-10-07T22:59:09.419Z",
+    "accessTokenRotated": true,
+    "refreshTokenRotated": true,
+    "observedAutomatic": false
+  },
+  "finishedAt": "2026-10-07T22:59:38.453Z"
+}

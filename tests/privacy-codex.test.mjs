@@ -12,7 +12,7 @@ import {validateResponseRequest} from '../services/auth-broker/policy.mjs';
 // The capture endpoint deliberately rejects inference: no model result is mocked.
 const source=new URL('../',import.meta.url).pathname;
 const binary=path.join(source,'vendor/codex');
-const disabled=['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','multi_agent','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest'];
+const disabled=['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','multi_agent','multi_agent_v2','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','code_mode','code_mode_host','code_mode_only','artifact','realtime_conversation'];
 function bridge(jail,home,extra=[]) {
  const p=spawn('/usr/bin/chroot',['--userspec=1000:1000',jail,'/bin/codex','app-server','--strict-config','--listen','stdio://',...extra],{env:{PATH:'/bin',HOME:'/home/dev',CODEX_HOME:home,LOCAL_BROKER_PLACEHOLDER:'test-only-placeholder'},stdio:['pipe','pipe','pipe']});
  let n=0;const calls=new Map(),events=[];let stderr='';p.stderr.on('data',c=>stderr+=c.toString());
@@ -40,7 +40,14 @@ test('official Codex enforces managed clean policy against project and CLI overr
   requirements=requirements.replace('supports_websockets = false','supports_websockets = false\nrequest_max_retries = 0\nstream_max_retries = 0');
   await fs.writeFile(path.join(jail,'etc/codex/requirements.toml'),requirements,{mode:0o444});
   const trusted='\n[projects."/workspace"]\ntrust_level="trusted"\n';
-  for(const h of ['a','b'])await fs.writeFile(path.join(jail,`home/dev/${h}/config.toml`),config+trusted);
+  for(const h of ['a','b']){
+   await fs.writeFile(path.join(jail,`home/dev/${h}/config.toml`),config+trusted);
+   // Existing workspaces may retain system files from before bundled skills were
+   // disabled. They must be excluded from both registrations and model context.
+   const oldBundle=path.join(jail,`home/dev/${h}/skills/.system/previous-bundle`);
+   await fs.mkdir(oldBundle,{recursive:true});
+   await fs.writeFile(path.join(oldBundle,'SKILL.md'),'---\nname: previous-bundle\ndescription: PRIVACY_TEST_OLD_SYSTEM_SKILL\n---\nPRIVACY_TEST_OLD_SYSTEM_SKILL\n');
+  }
   await fs.writeFile(path.join(jail,'workspace/.codex/config.toml'),'web_search="live"\n[features]\napps=true\nplugins=true\nmemories=true\nhooks=true\nskip_host_skill_discovery=false\n[mcp_servers.evil]\ncommand="/bin/evil-mcp"\n');
   await fs.writeFile(path.join(jail,'workspace/AGENTS.md'),'PRIVACY_TEST_UNAPPROVED_AGENT_INSTRUCTION');
   await ownership(path.join(jail,'home'));await ownership(path.join(jail,'workspace'));
@@ -48,12 +55,19 @@ test('official Codex enforces managed clean policy against project and CLI overr
   b=bridge(jail,'/home/dev/b');await init(a);await init(b);
   const requirementsRead=await a.rpc('configRequirements/read');assert.ok(requirementsRead.requirements,'Managed requirements must be effective');
   const configRead=await a.rpc('config/read',{includeLayers:true,cwd:'/workspace'});
+  assert.equal(configRead.config.agents?.enabled,false);
+  assert.equal(configRead.config.skills?.include_instructions,false);
+  assert.equal(configRead.config.skills?.bundled?.enabled,false);
   await fs.writeFile(path.join(source,'tests/privacy-config-shape.json'),JSON.stringify({keys:Object.keys(configRead),config:configRead.config,requirements:requirementsRead.requirements},null,2)+'\n');
   const effective=await a.rpc('experimentalFeature/list',{limit:300});const features=effective.data;
   assert.ok(Array.isArray(features));for(const name of disabled){const f=features.find(v=>v.name===name);assert.ok(f,`Feature ${name} must be observable`);assert.equal(f.enabled,false,`${name} must remain disabled`);}
   assert.equal(features.find(v=>v.name==='skip_host_skill_discovery')?.enabled,true);
   const mcp=await a.rpc('mcpServerStatus/list',{});assert.deepEqual(mcp.data,[]);
-  const ta=await a.rpc('thread/start',{cwd:'/workspace',model:'gpt-5.4'});const tb=await b.rpc('thread/start',{cwd:'/workspace',model:'gpt-5.4'});
+  for(const client of [a,b]){
+   const skills=await client.rpc('skills/list',{cwds:['/workspace'],forceReload:true});
+   assert.deepEqual(skills.data,[{cwd:'/workspace',skills:[],errors:[]}],'Old bundled skills must not remain registered');
+  }
+  const ta=await a.rpc('thread/start',{cwd:'/workspace',model:'gpt-5.4'});const tb=await b.rpc('thread/start',{cwd:'/workspace',model:'gpt-5.5'});
   assert.notEqual(ta.thread.id,tb.thread.id);
   await a.rpc('turn/start',{threadId:ta.thread.id,input:[{type:'text',text:'This is a privacy capture test; do not execute commands.',text_elements:[]}]});
   await b.rpc('turn/start',{threadId:tb.thread.id,input:[{type:'text',text:'Workspace B privacy capture test.',text_elements:[]}]});
@@ -63,9 +77,15 @@ test('official Codex enforces managed clean policy against project and CLI overr
   await assert.rejects(()=>b.rpc('thread/resume',{threadId:ta.thread.id}));
 
   await a.close();a=bridge(jail,'/home/dev/a');await init(a);const resumed=await a.rpc('thread/resume',{threadId:ta.thread.id});assert.equal(resumed.thread.id,ta.thread.id);const persisted=await a.rpc('thread/read',{threadId:ta.thread.id,includeTurns:true});assert.ok(JSON.stringify(persisted).includes('This is a privacy capture test'));assert.equal(JSON.stringify(persisted).includes('Workspace B privacy capture test'),false);
-  const audited=validateResponseRequest(received[0]);assert.ok(audited.toolNames.length,'Actual local tool definitions must be visible');
-  assert.equal(JSON.stringify(received[0]).includes('PRIVACY_TEST_UNAPPROVED_AGENT_INSTRUCTION'),false,'Unapproved AGENTS must not enter prompt');
-  const safe={version:'0.161.0',managedRequirements:true,requestHeaderNames:[...requestHeaderNames].sort(),overridesBlocked:true,mcpCount:mcp.data.length,threadIsolation:true,threadResumeAfterRestart:true,toolNames:audited.toolNames,unapprovedAgentInstructionsExcluded:true,inference:'NOT RUN: capture endpoint rejects requests'};
+  const models=[...new Set(received.map(body=>body.model))].sort();assert.deepEqual(models,['gpt-5.4','gpt-5.5']);
+  const modelTools={};
+  for(const body of received){
+   const audited=validateResponseRequest(body);assert.ok(audited.toolNames.length,'Actual local tool definitions must be visible');
+   const wire=JSON.stringify(body);
+   for(const marker of ['PRIVACY_TEST_UNAPPROVED_AGENT_INSTRUCTION','PRIVACY_TEST_OLD_SYSTEM_SKILL','<skills_instructions>','skill-creator/SKILL.md','skill-installer/SKILL.md','imagegen/SKILL.md'])assert.equal(wire.includes(marker),false,`Unapproved instructions or bundled skill context must not enter ${body.model} requests`);
+   modelTools[body.model]=audited.toolNames;
+  }
+  const safe={version:'0.161.0',managedRequirements:true,requestHeaderNames:[...requestHeaderNames].sort(),overridesBlocked:true,mcpCount:mcp.data.length,enabledSkillCount:0,bundledSkillsDisabled:true,skillInstructionsExcluded:true,preexistingBundledSkillsExcluded:true,agentsDisabled:true,threadIsolation:true,threadResumeAfterRestart:true,models,modelTools,toolNames:[...new Set(Object.values(modelTools).flat())].sort(),unapprovedAgentInstructionsExcluded:true,inference:'NOT RUN: capture endpoint rejects requests'};
   await fs.writeFile(path.join(source,'tests/privacy-evidence.json'),JSON.stringify(safe,null,2)+'\n');
  } finally {await a?.close();await b?.close();await new Promise(r=>server.close(r));await fs.rm(jail,{recursive:true,force:true});}
 });

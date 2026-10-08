@@ -1,0 +1,38 @@
+{
+  "startedAt": "2026-10-07T22:37:44.381Z",
+  "finishedAt": "2026-10-07T22:38:00.187Z",
+  "model": "gpt-5.5",
+  "workspace": "f642cb74-d1dc-4428-8f88-bf6198b43be4",
+  "checks": [
+    {
+      "id": "UI-CODEX-MODEL",
+      "status": "PASS",
+      "evidence": "Authenticated acceptance-a browser connected to real Codex websocket; new session defaults to gpt-5.5"
+    },
+    {
+      "id": "UI-CODEX-STREAM",
+      "status": "PASS",
+      "evidence": "Real ChatGPT-plan turn completed; 11 streamed message deltas and assistant text rendered while turn was active"
+    },
+    {
+      "id": "UI-CODEX-FILE",
+      "status": "PASS",
+      "evidence": "Codex created the requested file with exact marker; refreshed file tree shows the new file"
+    },
+    {
+      "id": "UI-CODEX-HISTORY",
+      "status": "PASS",
+      "evidence": "After browser reload the same session is selectable and preserves exact user prompt and assistant messages"
+    },
+    {
+      "id": "UI-CODEX-JAVASCRIPT",
+      "status": "PASS",
+      "evidence": "No browser runtime errors or visible error banners across real inference and reload"
+    },
+    {
+      "id": "UI-CODEX-CLEANUP",
+      "status": "PASS",
+      "evidence": "Closed workspace UI and stopped only the acceptance-a workspace started by this test"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { CodexBridge } from './codex.ts';
+import { cleanModelCatalog, requireVerifiedThreadModel, selectCleanModel, type CatalogModel } from '../../../packages/shared/clean-models.ts';
 
 const root=process.env.DATA_ROOT||'/srv/smaartex-code';
 const policyRoot=process.env.HOST_POLICY_ROOT||'/opt/smaartex-code/docker/workspace/policy';
@@ -18,7 +19,7 @@ const docker=new Docker({socketPath:'/var/run/docker.sock'});
 const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
 const app=Fastify({logger:false,bodyLimit:3*1024*1024});
 await app.register(websocket,{options:{maxPayload:1024*1024}});
-type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[]};
+type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],threadModels?:{[threadId:string]:string}};
 const registryFile=path.join(root,'manager','registry.json');
 await fs.mkdir(path.dirname(registryFile),{recursive:true,mode:0o700});
 let registry:Record[]=[];
@@ -112,6 +113,16 @@ async function readyAgent(r:Record){
   if(agents.get(r.id)?.ready)return agents.get(r.id)!;if(initializing.has(r.id))return initializing.get(r.id)!;
   const operation=(async()=>{const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}});agents.set(r.id,bridge);try{await bridge.start(p.files.length>0);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
 }
+async function availableCleanModels(bridge:CodexBridge){
+  const models:CatalogModel[]=[],seen=new Set<string>();let cursor:string|undefined;
+  do{
+    const page=await bridge.call('model/list',{limit:100,...(cursor?{cursor}:{})});
+    if(!Array.isArray(page.data))fail('Codex returned an invalid model catalog',409);
+    models.push(...page.data);cursor=page.nextCursor||undefined;
+    if(cursor){if(seen.has(cursor)||seen.size>=100)fail('Codex model catalog pagination failed',409);seen.add(cursor);}
+  }while(cursor);
+  return cleanModelCatalog(models);
+}
 app.post('/workspaces/:id/create',async(req:any)=>{
   const id=uuid(req.params.id),ownerId=uuid(req.body?.ownerId);
   return serial(async()=>{const existing=registry.find(x=>x.id===id);if(existing){if(existing.ownerId!==ownerId||existing.deletedAt)fail('Workspace identifier already registered',409);return {id,status:'stopped'};}
@@ -148,12 +159,23 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>{
   const r=record(req.params.id),method=req.body?.method,input=req.body?.params||{};
   if(!['thread/start','thread/list','thread/read','thread/resume','thread/archive','turn/start','turn/interrupt','model/list','runtime/audit','runtime/respond'].includes(method))fail('Codex operation is not permitted',403);
   if(method!=='thread/start'&&method!=='thread/list'&&method!=='model/list'&&method!=='runtime/audit'&&method!=='runtime/respond'&&(!r.threads.includes(input.threadId)))fail('Thread not found',404);
+  // A legacy session can persist a model-specific tool backend. Never relabel
+  // it or implicitly migrate it; its history remains readable/archivable.
+  const previousModel=method==='thread/resume'||method==='turn/start'?requireVerifiedThreadModel(r.threadModels?.[input.threadId]):undefined;
   const bridge=await readyAgent(r);let params:any={};
   if(method==='runtime/respond')return bridge.respond(String(input.requestId),input.answers);
   if(method==='runtime/audit')return bridge.audit();
-  if(method==='thread/start'||method==='thread/resume'){await bridge.audit();params={cwd:'/workspace',approvalPolicy:'never',sandbox:'danger-full-access',developerInstructions:'',...(method==='thread/resume'?{threadId:input.threadId}:{}),...(typeof input.model==='string'?{model:input.model}: {})};}
+  let selectedModel:string|undefined;
+  if(['model/list','thread/start','thread/resume','turn/start'].includes(method)){
+    const catalog=await availableCleanModels(bridge);
+    if(method==='model/list')return {data:catalog,nextCursor:null,cleanMode:{verified:true,codexVersion:'0.161.0',defaultModel:catalog[0]?.model||null}};
+    // A model switch is applied explicitly by turn/start. Native resume of an
+    // already loaded thread is read-only and must retain its actual model.
+    if(method==='thread/resume'&&input.model!==undefined&&selectCleanModel(catalog,input.model)!==previousModel)fail('Resume keeps the session model; change the model on the next turn or create a new session',409);
+    selectedModel=selectCleanModel(catalog,method==='thread/resume'?previousModel:input.model===undefined?previousModel:input.model);
+  }
+  if(method==='thread/start'||method==='thread/resume'){await bridge.audit();params={cwd:'/workspace',approvalPolicy:'never',sandbox:'danger-full-access',developerInstructions:'',model:selectedModel,...(method==='thread/resume'?{threadId:input.threadId}:{})};}
   if(method==='thread/list')params={limit:100,cwd:'/workspace',archived:false};
-  if(method==='model/list')params={};
   if(method==='thread/read')params={threadId:input.threadId,includeTurns:true};
   if(method==='thread/archive')params={threadId:input.threadId};
   if(method==='turn/interrupt')params={threadId:input.threadId,turnId:input.turnId};
@@ -161,15 +183,21 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>{
     if(bridge.busy)fail('A Codex turn is already running',409);
     const prompt=typeof input.text==='string'?input.text:Array.isArray(input.input)?input.input.filter((x:any)=>x.type==='text'&&typeof x.text==='string').map((x:any)=>x.text).join('\n'):'';
     if(!prompt.trim()||prompt.length>100000)fail('Provide a prompt of 1 to 100000 characters');bridge.busy=true;try{await bridge.audit();}catch(error){bridge.busy=false;throw error;}
-    params={threadId:input.threadId,input:[{type:'text',text:prompt,text_elements:[]}],...(typeof input.model==='string'?{model:input.model}:{}),...( ['low','medium','high','xhigh'].includes(input.effort)?{effort:input.effort}:{})};bridge.busy=true;
+    params={threadId:input.threadId,input:[{type:'text',text:prompt,text_elements:[]}],model:selectedModel,...( ['low','medium','high','xhigh'].includes(input.effort)?{effort:input.effort}:{})};bridge.busy=true;
   }
   let result;try{result=await bridge.call(method,params);}catch(e:any){
     if(method==='turn/start')bridge.busy=false;
     if(/no rollout found|rollout.*not found|thread not loaded:|thread not found:|thread [0-9a-f-]{36} not found/i.test(e.message||'')){
-      if(method==='thread/archive'){r.threads=r.threads.filter(id=>id!==input.threadId);bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
+      if(method==='thread/archive'){r.threads=r.threads.filter(id=>id!==input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
       if(method==='thread/read'||method==='thread/resume')fail('This empty thread has no saved history after runtime restart; create a new session',409);
     }
     throw e;
+  }
+  if(selectedModel){
+    if(result.model!==undefined&&result.model!==selectedModel){bridge.close();agents.delete(r.id);fail('Codex returned a different model than the verified selection; create a new session',409);}
+    const threadId=result.thread?.id||input.threadId;
+    if(threadId){r.threadModels??={};r.threadModels[threadId]=selectedModel;}
+    result.model=selectedModel;
   }
   if((method==='thread/start'||method==='thread/resume')&&result.thread?.id&&!r.threads.includes(result.thread.id)){r.threads.push(result.thread.id);await persist();}
   if(method==='thread/list')result.data=(result.data||[]).filter((x:any)=>r.threads.includes(x.id));
