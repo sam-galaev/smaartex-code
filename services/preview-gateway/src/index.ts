@@ -7,8 +7,8 @@ const key=(await readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_ke
 const cookieKey=createHash('sha256').update('smaartex-preview-v1:'+key).digest();
 const manager=process.env.MANAGER_URL||'http://workspace-manager:3002';
 const control=process.env.CONTROL_PLANE_URL||'http://control-plane:3001';
-const publicUrl=new URL(process.env.PREVIEW_PUBLIC_URL||'http://localhost:8081');
-const appUrl=new URL(process.env.APP_PUBLIC_URL||'http://127.0.0.1:8080');
+const publicUrl=new URL(process.env.PREVIEW_PUBLIC_URL||'http://smaartex.localhost:8081');
+const appUrl=new URL(process.env.APP_PUBLIC_URL||'http://app.smaartex.localhost:8080');
 const cookieName='smaartex_preview';
 type Grant={workspaceId:string,sessionId:string,port:number,target:'shell'|'agent',expires:number};
 function seal(grant:Grant){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',cookieKey,iv);const data=Buffer.concat([cipher.update(JSON.stringify(grant)),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),data]).toString('base64url');}

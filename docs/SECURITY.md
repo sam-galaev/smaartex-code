@@ -25,7 +25,7 @@ Shell и agent работают с UID/GID 1000 внутри своих конт
 ssh -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 1455:127.0.0.1:1455 USER@VPS
 ```
 
-Основной адрес — `http://127.0.0.1:8080`. Preview использует отдельный hostname `<workspace-uuid>.localhost:8081`; браузер должен разрешать `.localhost` в loopback. OAuth callback — `http://127.0.0.1:1455/auth/callback`.
+Основной адрес — `http://app.smaartex.localhost:8080`. Preview использует отдельный hostname `<workspace-uuid>.smaartex.localhost:8081`; браузер должен разрешать `.localhost` в loopback. OAuth callback — `http://127.0.0.1:1455/auth/callback`.
 
 Пароли хешируются Argon2id. Browser session token случайный; БД хранит его SHA-256. Cookies имеют HttpOnly, host-only и SameSite=Strict; Secure и префикс `__Host-` включаются в HTTPS-режиме. В текущем loopback HTTP-режиме Secure не устанавливается, а транспорт до VPS защищён SSH. Изменяющие API проверяют Origin и CSRF token; WebSocket upgrade проверяет Origin, сессию и ownership. Login ограничен по частоте. Истечение/отключение сессии закрывает WebSocket; сервер повторно проверяет сессию периодически.
 
@@ -35,15 +35,23 @@ UUID workspace не является credential. REST, терминал, Codex, 
 
 ## Полностью чистый Codex
 
-Версия Codex закреплена на 0.161.0. Root-owned `/etc/codex/requirements.toml` в read-only image принудительно задаёт broker provider и запрещённые возможности. Конфигурация CODEX_HOME монтируется read-only из доверенного host path. Отдельные рабочие каталоги не наследуют личный `/root/.codex` или профиль с другого компьютера.
+Начальная проверенная версия Codex — 0.161.0; еженедельный updater допускает новые версии только после runtime/privacy-проверок. Версия и immutable image ID фиксируются на workspace. Root-owned `/etc/codex/requirements.toml` и исходная конфигурация находятся в read-only image и принудительно задают broker provider и ограничения. CODEX_HOME — отдельный writable volume для истории и состояния; при старте доверенный config копируется из `/etc/codex/config.toml`, затем выполняется аудит effective policy. Отдельные рабочие каталоги не наследуют личный `/root/.codex` или профиль с другого компьютера.
 
-Запрещены Apps, plugins/remote plugins, MCP, hooks, memories, persisted goals, multi-agent, browser/computer use, web search, image generation и автоматическая загрузка skills. `mcp_servers={}` в managed requirements запрещает все MCP registrations. Помимо feature memories отключены use/generate memories. Thread history сохраняется отдельно в каждом CODEX_HOME и доступна для resume.
+Разрешены Code Mode, локальные субагенты (до четырёх потоков на сессию, глубина 1) и веб-поиск. Запрещены Apps, plugins/remote plugins, MCP, hooks, memories, persisted goals, browser/computer use, image generation и автоматическая загрузка skills. `mcp_servers={}` в managed requirements запрещает все MCP registrations. Помимо feature memories отключены use/generate memories. Thread history сохраняется отдельно в каждом CODEX_HOME и доступна для resume.
 
 Новый workspace не загружает AGENTS автоматически: `project_doc_max_bytes=0`. Project instructions сначала требуют review по digest; конфигурации `.codex`, `.agents`, hooks/MCP блокируются. Проверка выполняется до новых запусков/turns. При наличии неподдерживаемой или запрещённой конфигурации агент отказывает в запуске.
 
-Runtime проверяет managed requirements, наблюдаемые feature flags и список MCP; broker дополнительно проверяет реальный исходящий Responses payload. Разрешён только узкий список локальных инструментов. Неизвестные/hosted/remote tool definitions и неизвестные виды контекста отклоняются. `config/read` сам по себе не доказывает effective policy: он может показывать отклонённые пользовательские настройки. Для проверки используются `configRequirements/read`, `experimentalFeature/list`, `mcpServerStatus/list`, `skills/list` и wire audit.
+Runtime проверяет managed requirements, наблюдаемые feature flags и список MCP; broker дополнительно проверяет реальный исходящий Responses payload. Разрешён проверяемый набор локальных инструментов, Code Mode, делегации и веб-поиска. Неизвестные и запрещённые hosted/remote tool definitions и неизвестные виды контекста отклоняются. `config/read` сам по себе не доказывает effective policy: он может показывать отклонённые пользовательские настройки. Для проверки используются `configRequirements/read`, `experimentalFeature/list`, `mcpServerStatus/list`, `skills/list` и wire audit.
 
-Одного `skip_host_skill_discovery=true` недостаточно из-за расширения официального app-server. Дополнительно принудительно заданы `agents.enabled=false`, `skills.include_instructions=false`, `skills.bundled.enabled=false`; перед turn проверяются effective значения и отсутствие активных skills. Ранее созданные официальным бинарём `.system` файлы не включаются в контекст: это проверено отдельным sentinel-тестом. Broker независимо отвергает автоматический каталог skills в privileged instructions. Личные настройки ChatGPT на других устройствах не менялись; после подтверждения владельца реальный live-аудит двух workspace прошёл.
+Одного `skip_host_skill_discovery=true` недостаточно из-за расширения официального app-server. Дополнительно принудительно заданы `agents.enabled=true` с ограничениями потоков/глубины, `skills.include_instructions=false`, `skills.bundled.enabled=false`; перед turn проверяются effective значения и отсутствие активных skills. Ранее созданные официальным бинарём `.system` файлы не включаются в контекст: это проверено отдельным sentinel-тестом. Broker независимо отвергает автоматический каталог skills в privileged instructions. Личные настройки ChatGPT на других устройствах не менялись; после подтверждения владельца реальный live-аудит двух workspace прошёл.
+
+## Режимы беседы и изменения проекта
+
+Клиент передаёт только `discuss`, `plan` или `execute`; права и инструкции выбирает сервер. «Обсудить» и «План» монтируют `/workspace` и Git identity каталоги agent-контейнера только для чтения. «Делать» возвращает запись. При смене доступа manager пересоздаёт только agent-контейнер и проверяет фактический mount перед ходом. Native Codex получает `externalSandbox`: ограничение записи обеспечивает Docker, а не обещание в prompt. Штатные seccomp/AppArmor и `no-new-privileges` не ослабляются.
+
+Дочерние процессы и локальные субагенты наследуют тот же mount. Собственный HOME/CODEX_HOME остаётся writable для истории. Read-only проекта не является запретом любых сетевых действий; действуют прежние сетевые ограничения и инструкции режима. Shell-контейнер остаётся доступен пользователю для ручных правок и превью. Сессии используют одну папку проекта: изменения режима «Делать» применяются сразу, worktree и отдельного этапа принятия нет.
+
+Запуск основного хода, смена доступа и Git-действия согласованы блокировками. Во время активного хода Git-операции интерфейса недоступны; терминальные команды пользователя не превращаются в управляемые Git-операции. Вопросы агента привязаны к сессии, ходу и эпохе процесса; ответ из другой сессии или после перезапуска отклоняется.
 
 ## OAuth и отсутствие API billing
 
@@ -61,13 +69,15 @@ Agent получает только несекретный placeholder. Broker �
 
 Firewall запрещает workspace subnet доступ к VPS-хосту и новые соединения кроме разрешённых proxy/inference портов. Docker-публикация ограничена loopback; PostgreSQL, Docker API, manager и broker admin не публикуются в интернет. UFW сам по себе не является защитой Docker NAT; применяются также DOCKER-USER правила.
 
-Каждый preview получает свой origin, чтобы JavaScript проекта A не мог читать B при открытии нескольких вкладок. Ticket одноразовый и короткоживущий. Grant привязан к workspace и действующей сессии. Gateway проверяет hostname/workspace, Origin для HTTP/WS, очищает cookies/Authorization перед пересылкой проекту, удаляет Set-Cookie и CORS headers dev-server. Cookie приложения не отправляется preview. WebSocket/HMR разрешён только для собственного preview origin и порта 3000.
+Интерфейс и preview имеют общий site `smaartex.localhost`, но отдельные host-only cookies и разные origins. Это позволяет встроенному iframe использовать SameSite=Lax preview cookie без передачи cookie приложения. Каждый preview получает свой origin, чтобы JavaScript проекта A не мог читать B при открытии нескольких вкладок. Ticket одноразовый и короткоживущий. Grant привязан к workspace и действующей сессии. Gateway проверяет hostname/workspace, Origin для HTTP/WS, очищает cookies/Authorization перед пересылкой проекту, удаляет Set-Cookie и CORS headers dev-server. Cookie приложения не отправляется preview. WebSocket/HMR разрешён только для собственного preview origin и порта 3000.
 
 ## Файлы, Git и резервные копии
 
 Файловый API выполняется внутри shell контейнера и открывает project path через directory file descriptors и `O_NOFOLLOW`; запрещены absolute paths, `..`, symlink traversal и чтение бинарных/слишком больших файлов. Сохранение атомарное. Rename использует Linux `renameat2(RENAME_NOREPLACE)`; удаление каталогов через редактор ограничено пустыми каталогами.
 
 Git author и GitHub credential различаются. Git/gh/SSH хранятся на внутреннего пользователя и могут использоваться его несколькими workspace; другие users не получают эти mounts. `GIT_CONFIG_GLOBAL` указывает на файл внутри смонтированного каталога, чтобы git мог атомарно менять конфигурацию.
+
+Git-действия используют фиксированный набор операций и аргументы процесса без shell-подстановки путей. Перед действием сверяется revision, учитывающий файлы, индекс, HEAD, ветку и remote. Commit сохраняет только индекс; force push и автоматическое слияние через этот API отсутствуют.
 
 Backups шифруются GPG AES256. Временные plaintext staging/recovery каталоги root-only 0700. Архивы извлекаются без следования symlinks; symbolic links создаются последними, traversal и device nodes запрещены. Владение восстанавливается без dereference. Старые rotating OAuth credentials из архива не активируются автоматически. Полный порядок действий — в `RECOVERY.md`.
 
@@ -76,9 +86,11 @@ Backups шифруются GPG AES256. Временные plaintext staging/reco
 ```sh
 node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/privacy-codex.test.mjs tests/backup-extract.test.mjs
 python3 -m unittest discover -s docker/workspace/tests
+npm run test:workflow
+npm run test:runtime
 ```
 
-Privacy test требует root для изолированного chroot. Он запускает настоящий pinned app-server и перехватывает payload на локальном endpoint, который намеренно отклоняет inference. OAuth fixture test проверяет гонки/шифрование/streaming на синтетических тестовых credentials. Ни один из этих тестов не является PASS реального ChatGPT login, inference или refresh. После обновления pinned Codex необходимо повторить effective-policy и outbound-tool проверки до допуска новых turns.
+Privacy test требует доступ к Docker и проверяемый workspace image (`CODEX_TEST_IMAGE` позволяет выбрать его явно). Он запускает настоящий app-server в изолированном контейнере и перехватывает payload на локальном endpoint, который намеренно отклоняет inference. OAuth fixture test проверяет гонки/шифрование/streaming на синтетических тестовых credentials. Ни один из этих тестов не является PASS реального ChatGPT login, inference или refresh. После обновления pinned Codex необходимо повторить effective-policy и outbound-tool проверки до допуска новых turns.
 
 ## Передача Git credentials в контекст модели
 
@@ -90,7 +102,7 @@ Agent по §9.2 имеет доступ к Git/gh/SSH credentials только 
 
 ## Проверенные модели
 
-У Codex 0.161.0 model metadata имеет приоритет над некоторыми feature flags. Поэтому модель выбирается только из проверенного списка GPT-5.5/GPT-5.4; фактический inference по подключённой подписке проверен на GPT-5.5. GPT-6.1-Sol в стандартном профиле не допускается: он предлагает дополнительные инструменты вне заданного allowlist. Старые непроверенные sessions сохраняются для чтения, но не возобновляются автоматически с изменённой моделью.
+Каталог моделей и уровни reasoning загружаются из установленного Codex; фиксированного ограничения GPT-5.4/GPT-5.5 больше нет. В текущем проверенном каталоге доступны GPT-6.1 Sol и другие модели; outbound payload каждой задачи проходит политику broker. Наличие модели в каталоге не доказывает успешный inference: фактические проверки и их границы указаны в `DEPLOYMENT_REPORT.md`. Недоступная выбранная модель требует явной замены; история сохраняется, тихая подмена модели не выполняется.
 
 ## Лимиты внутри SSE
 

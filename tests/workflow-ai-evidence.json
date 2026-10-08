@@ -1,0 +1,15 @@
+{
+  "at": "2026-10-08T13:04:19.390Z",
+  "checks": [
+    "Real login at canonical origin",
+    "Real file, diff, stage and staged-only commit",
+    "Session metadata and server drafts",
+    "Discuss session uses immutable project mount",
+    "Real Discuss turn reads project without writes",
+    "Real Plan turn persists proposal without changing files",
+    "Real Execute turn resumes same session and writes intended file",
+    "Real browser embeds authenticated preview on isolated origin without app cookie",
+    "Preview process stops and reports stopped",
+    "Existing session survives browser reload"
+  ]
+}

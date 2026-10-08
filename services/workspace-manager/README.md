@@ -53,7 +53,9 @@ python3 -m unittest discover -s docker/workspace/tests -v
 ```
 
 The preview gateway runs on a different origin for every workspace,
-`http://<workspace-uuid>.localhost:8081`, reached through the SSH tunnel. Modern
+`http://<workspace-uuid>.smaartex.localhost:8081`, reached through the SSH tunnel. The
+application uses `http://app.smaartex.localhost:8080`, so embedded previews remain
+same-site while retaining a different origin. Modern
 Chromium browsers resolve `*.localhost` to loopback without public DNS. Its
 encrypted, host-only, HttpOnly cookie is bound to the host workspace and the
 application login session. Every HTTP request and every WebSocket upgrade checks
@@ -61,7 +63,31 @@ that session; established HMR sockets are rechecked every 30 seconds. Cookies an
 Authorization are removed before forwarding to project port 3000. Project
 Set-Cookie and CORS headers are suppressed, so application-specific cookie login
 inside development previews is intentionally unavailable. No project can change
-gateway authorization. Use the separate tab control for tunnel previews.
+gateway authorization. Embedded and separate-tab previews use the same gateway.
+
+## Conversation modes
+
+New conversations default to **Discuss**; existing conversations keep **Execute**.
+Discuss and Plan mount the agent's project and Git identity directories read-only.
+Execute restores writable mounts. A change between these access levels recreates
+only the agent container after all active parent/child turns finish; shell terminals
+and shell previews continue running. An Agent-target preview stops on that change
+and needs restarting. Use the default Shell preview while discussing or planning.
+
+The native `readOnly` sandbox cannot start inside our Docker seccomp/AppArmor
+boundary because its nested Bubblewrap namespace is prohibited. The manager uses
+the documented `externalSandbox` protocol policy instead and verifies Docker's
+actual `/workspace` mount before every turn. No host sandbox capability is relaxed.
+The immutable mount applies to commands and child agents; Codex's private history
+and temporary directories remain writable. Collaboration mode and permissions are
+sent explicitly for each turn, so Execute clears earlier planning instructions.
+
+Session titles, modes, message drafts and diff review drafts belong to the public
+database session. Native plans persist in the manager registry. Unanswered questions
+are scoped to their native thread/turn and carry a runtime epoch; reconnecting restores
+live questions without re-submitting a turn. A native thread that has never received a
+turn has no rollout file: its saved empty metadata is restored after recreation, and
+its native ID can be replaced on first resume while the public session ID stays stable.
 
 ## Runtime releases
 

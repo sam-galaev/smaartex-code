@@ -14,7 +14,15 @@ import {
   Globe,
   GitBranch,
   RefreshCw,
-  ExternalLink,
+  Maximize2,
+  Minimize2,
+  ChevronDown,
+  ChevronUp,
+  FolderCode,
+  MessageSquare,
+  ListChecks,
+  Search,
+  Plus,
   Check,
   ShieldCheck,
 } from "lucide-react";
@@ -23,6 +31,8 @@ import { RequireSession } from "@/lib/session";
 import { BrandMark, Status, Modal, Busy, ErrorBanner } from "@/components/ui";
 import FileTree from "@/components/file-tree";
 import CodexPanel from "@/components/codex-panel";
+import ChangesPanel from "@/components/changes-panel";
+import PreviewPanel from "@/components/preview-panel";
 const CodeEditor = dynamic(() => import("@/components/code-editor"), {
   ssr: false,
 });
@@ -41,24 +51,56 @@ function WorkspaceView({ id }: { id: string }) {
   const selectedRef = useRef(selected);
   const [fileBusy, setFileBusy] = useState(false);
   const [treeKey, setTreeKey] = useState(0);
-  const [bottom, setBottom] = useState<"terminal" | "preview" | "git">(
-    "terminal",
-  );
-  const [preview, setPreview] = useState("");
   const [settings, setSettings] = useState(false);
   const [name, setName] = useState("");
   const [sleep, setSleep] = useState(true);
-  const [port, setPort] = useState(3000);
-  const [previewTarget, setPreviewTarget] = useState<"shell" | "agent">(
-    "shell",
-  );
   const [left, setLeft] = useState(225);
-  const [right, setRight] = useState(370);
+  const [right, setRight] = useState(460);
   const [bottomHeight, setBottomHeight] = useState(245);
-  const [git, setGit] = useState<any>(null);
-  const [gitName, setGitName] = useState("");
-  const [gitEmail, setGitEmail] = useState("");
   const [notice, setNotice] = useState("");
+  const [projects, setProjects] = useState<Workspace[]>([]);
+  const [projectQuery, setProjectQuery] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [tab, setTab] = useState<"changes" | "preview" | "files" | "steps">("changes");
+  const [mobilePane, setMobilePane] = useState<"projects" | "chat" | "tools">("chat");
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  const [expandedEditor, setExpandedEditor] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [sidebarTarget, setSidebarTarget] = useState<HTMLDivElement | null>(null);
+  const [stepsTarget, setStepsTarget] = useState<HTMLDivElement | null>(null);
+  const [reviewMessage, setReviewMessage] = useState<{ id: string; text: string } | undefined>();
+  const [layoutLoaded, setLayoutLoaded] = useState(false);
+  const selectThread = useCallback((selectedThread: string | null) => { setThreadId(selectedThread); setMobilePane("chat"); }, []);
+  const consumeReview = useCallback(() => setReviewMessage(undefined), []);
+  const review = useCallback((text: string) => { setReviewMessage({ id: crypto.randomUUID(), text }); setMobilePane("chat"); }, []);
+  useEffect(() => {
+    void api("/api/workspaces").then((d) => setProjects(d.workspaces || [])).catch((e) => setError(errorText(e)));
+    try {
+      const saved = JSON.parse(localStorage.getItem(`smaartex:layout:${id}`) || "null");
+      if (saved) {
+        if (typeof saved.left === "number") setLeft(Math.max(180, Math.min(360, saved.left)));
+        if (typeof saved.right === "number") setRight(Math.max(320, Math.min(850, saved.right)));
+        if (typeof saved.bottomHeight === "number") setBottomHeight(Math.max(130, Math.min(600, saved.bottomHeight)));
+        if (["changes", "preview", "files", "steps"].includes(saved.tab)) setTab(saved.tab);
+      }
+    } catch { /* Storage may be disabled. */ }
+    setLayoutLoaded(true);
+  }, [id]);
+  useEffect(() => {
+    if (!layoutLoaded) return;
+    try { localStorage.setItem(`smaartex:layout:${id}`, JSON.stringify({ left, right, bottomHeight, tab })); } catch { /* Keep the workspace usable without storage. */ }
+  }, [id, left, right, bottomHeight, tab, layoutLoaded]);
+  const canLeave = () => !filesRef.current.some((f) => f.content !== f.saved) || confirm("В редакторе есть несохранённые изменения. Покинуть проект?");
+  async function createProject(e: React.FormEvent) {
+    e.preventDefault(); if (!canLeave()) return;
+    setBusy(true);
+    try { const d = await post("/api/workspaces", { name: projectName.trim() }); location.assign(`/workspaces/${d.workspace.id}`); }
+    catch (e) { setError(errorText(e)); setBusy(false); }
+  }
+
   const refresh = useCallback(async () => {
     try {
       const d = await api(base);
@@ -115,6 +157,7 @@ function WorkspaceView({ id }: { id: string }) {
     }
   }
   async function open(path: string) {
+    setTab("files"); setMobilePane("tools");
     if (files.some((f) => f.path === path)) {
       setSelected(path);
       return;
@@ -205,10 +248,10 @@ function WorkspaceView({ id }: { id: string }) {
     document.body.classList.add("resizing");
     const move = (event: PointerEvent) => {
       if (kind === "left")
-        setLeft(Math.max(165, Math.min(420, initial + event.clientX - startX)));
+        setLeft(Math.max(180, Math.min(360, initial + event.clientX - startX)));
       if (kind === "right")
         setRight(
-          Math.max(280, Math.min(650, initial - event.clientX + startX)),
+          Math.max(320, Math.min(850, innerWidth - left - 350, initial - event.clientX + startX)),
         );
       if (kind === "bottom")
         setBottomHeight(
@@ -226,61 +269,10 @@ function WorkspaceView({ id }: { id: string }) {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
-  async function loadGit() {
-    try {
-      const d = await api(`${base}/git`);
-      setGit(d);
-      setGitName(d.authorName || d.name || "");
-      setGitEmail(d.authorEmail || d.email || "");
-    } catch (e) {
-      setError(errorText(e));
-    }
-  }
-  async function saveGit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api(`${base}/git`, {
-        method: "PUT",
-        body: JSON.stringify({ name: gitName, email: gitEmail }),
-      });
-      await loadGit();
-      setNotice("Git identity сохранена");
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function previewStart() {
-    const tab = window.open("about:blank", "_blank");
-    if (tab) tab.opener = null;
-    setBusy(true);
-    try {
-      const d = await post(`${base}/preview-ticket`);
-      const url = new URL(d.url, location.href);
-      if (url.hostname === location.hostname)
-        throw new Error("Для предпросмотра нужен отдельный hostname.");
-      setPreview(url.origin);
-      setBottom("preview");
-      if (tab) tab.location.replace(url.href);
-      else
-        throw new Error(
-          "Разрешите всплывающие окна и повторите открытие preview.",
-        );
-    } catch (e) {
-      tab?.close();
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
   function openSettings() {
     if (!workspace) return;
     setName(workspace.name);
     setSleep(workspace.idleSleep ?? workspace.idle_sleep ?? true);
-    setPort(workspace.previewPort || workspace.preview_port || 3000);
-    setPreviewTarget(workspace.preview_target || "shell");
     setSettings(true);
   }
   async function saveSettings(e: React.FormEvent) {
@@ -292,8 +284,6 @@ function WorkspaceView({ id }: { id: string }) {
         body: JSON.stringify({
           name,
           idleSleep: sleep,
-          previewPort: port,
-          previewTarget,
         }),
       });
       await refresh();
@@ -307,94 +297,47 @@ function WorkspaceView({ id }: { id: string }) {
   const current = files.find((f) => f.path === selected);
   const running = workspace?.status === "running";
   return (
-    <div className="ide">
+    <div className="ide workbench">
       <header className="ide-topbar">
-        <Link className="icon-button" href="/dashboard" title="Все проекты">
-          <ArrowLeft size={18} />
-        </Link>
-        <BrandMark className="ide-project-mark" />
-        <strong>{workspace?.name || "Рабочая среда"}</strong>
+        <Link className="icon-button" href="/dashboard" title="Все проекты" onClick={(e) => { if (!canLeave()) e.preventDefault(); }}><ArrowLeft size={18} /></Link>
+        <BrandMark className="ide-project-mark" /><strong>{workspace?.name || "Рабочая среда"}</strong>
         {workspace && <Status status={workspace.status} />}
         <div className="ide-topbar-right">
-          {notice && (
-            <span className="save-notice">
-              <Check size={14} />
-              {notice}
-            </span>
-          )}
-          <span className="ide-private">
-            <ShieldCheck size={14} />
-            Приватный проект
-          </span>
-          <button
-            className="button small-button"
-            onClick={() => void lifecycle(running ? "stop" : "start")}
-            disabled={busy || !workspace}
-          >
-            {busy ? (
-              <Busy />
-            ) : running ? (
-              <>
-                <Square size={13} />
-                Остановить
-              </>
-            ) : (
-              <>
-                <Play size={13} />
-                Запустить
-              </>
-            )}
-          </button>
-          <button
-            aria-label="Настройки проекта"
-            className="icon-button"
-            onClick={openSettings}
-          >
-            <Settings2 size={18} />
-          </button>
+          {notice && <span className="save-notice"><Check size={14} />{notice}</span>}
+          {agentBusy && <span className="agent-working"><span className="tiny-dot green" />Агент работает</span>}
+          <span className="ide-private"><ShieldCheck size={14} />Приватный проект</span>
+          <button className="button small-button" onClick={() => void lifecycle(running ? "stop" : "start")} disabled={busy || !workspace}>{busy ? <Busy /> : running ? <><Square size={13} />Остановить</> : <><Play size={13} />Запустить</>}</button>
+          <button aria-label="Настройки проекта" className="icon-button" onClick={openSettings}><Settings2 size={18} /></button>
         </div>
       </header>
       <ErrorBanner message={error} onClose={() => setError("")} />
-      {workspace && !running && (
-        <div className="workspace-sleep-banner">
-          <span>Рабочая среда остановлена. Файлы и история сохранены.</span>
-          <button
-            className="text-button"
-            disabled={busy}
-            onClick={() => void lifecycle("start")}
-          >
-            <Play size={14} />
-            Запустить
-          </button>
-        </div>
-      )}
-      <div
-        className="ide-body"
-        style={
-          {
-            "--tree-width": `${left}px`,
-            "--chat-width": `${right}px`,
-            "--bottom-height": `${bottomHeight}px`,
-          } as React.CSSProperties
-        }
-      >
-        <div className="ide-upper">
-          <aside className="file-pane">
-            <FileTree
-              id={id}
-              selected={selected}
-              onOpen={(path) => void open(path)}
-              onChange={changed}
-              refreshKey={treeKey}
-            />
+      {workspace && !running && <div className="workspace-sleep-banner"><span>Среда остановлена. Файлы и история сохранены.</span><button className="text-button" disabled={busy} onClick={() => void lifecycle("start")}><Play size={14} />Запустить</button></div>}
+      <nav className="workbench-mobile-nav" aria-label="Рабочее пространство">
+        <button className={mobilePane === "projects" ? "active" : ""} onClick={() => setMobilePane("projects")}><FolderCode size={15} />Проекты</button>
+        <button className={mobilePane === "chat" ? "active" : ""} onClick={() => setMobilePane("chat")}><MessageSquare size={15} />Чат{agentBusy && <span className="tiny-dot green" />}</button>
+        <button className={mobilePane === "tools" ? "active" : ""} onClick={() => setMobilePane("tools")}><FileCode2 size={15} />Проект</button>
+      </nav>
+      <div className={`workbench-body mobile-${mobilePane} ${expandedEditor && tab === "files" ? "editor-expanded" : ""}`} style={{ "--sidebar-width": `${left}px`, "--inspector-width": `${right}px`, "--terminal-height": `${bottomHeight}px` } as React.CSSProperties}>
+        <div className="workbench-upper">
+          <aside className="workbench-sidebar">
+            <div className="workbench-panel-toolbar"><span className="eyebrow">ПРОЕКТЫ</span><button className="icon-button" title="Новый проект" onClick={() => { setProjectName(""); setCreatingProject(true); }}><Plus size={15} /></button></div>
+            <label className="workbench-search"><Search size={14} /><input aria-label="Поиск проектов" placeholder="Найти проект" value={projectQuery} onChange={(e) => setProjectQuery(e.target.value)} /></label>
+            <nav className="workbench-projects" aria-label="Проекты">{projects.filter((p) => !p.deleted_at && !p.deletedAt && p.name.toLowerCase().includes(projectQuery.toLowerCase())).map((p) => <Link key={p.id} href={`/workspaces/${p.id}`} className={`workbench-project ${p.id === id ? "active" : ""}`} aria-current={p.id === id ? "page" : undefined} onClick={(e) => { if (p.id !== id && !canLeave()) e.preventDefault(); }}><FolderCode size={15} /><span>{p.name}</span>{p.status === "running" && <span className="tiny-dot green" />}</Link>)}</nav>
+            <div className="workbench-sessions" ref={setSidebarTarget} />
           </aside>
-          <div
-            className="resize-handle vertical tree-resize"
-            role="separator"
-            aria-label="Размер дерева файлов"
-            onPointerDown={(e) => drag("left", e)}
-          />
-          <section className="editor-pane">
+          <div className="resize-handle vertical sidebar-resize" role="separator" aria-label="Размер списка проектов" aria-orientation="vertical" tabIndex={0} onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); setLeft((v) => Math.max(180, Math.min(360, v + (e.key === "ArrowRight" ? 20 : -20)))); } }} onPointerDown={(e) => drag("left", e)} />
+          <main className="workbench-chat"><CodexPanel id={id} running={!!running} onFilesChanged={changed} sidebarTarget={sidebarTarget} stepsTarget={stepsTarget} onBusyChange={setAgentBusy} onThreadChange={selectThread} reviewMessage={reviewMessage} onReviewMessageConsumed={consumeReview} /></main>
+          <div className="resize-handle vertical inspector-resize" role="separator" aria-label="Размер панели проекта" aria-orientation="vertical" tabIndex={0} onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); setRight((v) => Math.max(320, Math.min(850, v + (e.key === "ArrowLeft" ? 20 : -20)))); } }} onPointerDown={(e) => drag("right", e)} />
+          <aside className="workbench-inspector">
+            <div className="workbench-inspector-tabs" role="tablist" aria-label="Инструменты проекта">
+              {([{ key: "changes", label: "Изменения", icon: GitBranch }, { key: "preview", label: "Превью", icon: Globe }, { key: "files", label: "Файлы", icon: FileCode2 }, { key: "steps", label: "Шаги", icon: ListChecks }] as const).map(({ key, label, icon: Icon }) => <button key={key} role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`} className={tab === key ? "active" : ""} onClick={() => setTab(key)}><Icon size={14} /><span>{label}</span></button>)}
+              {tab === "files" && <button className="icon-button" title={expandedEditor ? "Свернуть редактор" : "Развернуть редактор"} aria-label={expandedEditor ? "Свернуть редактор" : "Развернуть редактор"} onClick={() => setExpandedEditor((v) => !v)}>{expandedEditor ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>}
+            </div>
+            <div id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" className="workbench-tab-content" hidden={tab !== "changes"}><ChangesPanel id={id} running={!!running} agentBusy={agentBusy} refreshKey={treeKey} threadId={threadId} onChanged={changed} onReview={review} onOpenFile={(path) => void open(path)} /></div>
+            <div id="panel-preview" role="tabpanel" aria-labelledby="tab-preview" className="workbench-tab-content" hidden={tab !== "preview"}><PreviewPanel id={id} running={!!running} /></div>
+            <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" className="workbench-tab-content workbench-files" hidden={tab !== "files"}>
+              <div className="workbench-file-tree"><FileTree id={id} selected={selected} onOpen={(path) => void open(path)} onChange={changed} refreshKey={treeKey} /></div>
+              <section className="editor-pane">
             <div className="editor-tabs">
               {files.map((f) => (
                 <div
@@ -462,190 +405,27 @@ function WorkspaceView({ id }: { id: string }) {
                 <div className="editor-empty-symbol">
                   <FileCode2 size={42} />
                 </div>
-                <h2>Пространство для вашего кода</h2>
-                <p>Выберите файл слева или поручите задачу Codex.</p>
+                <h2>Файлы проекта</h2>
+                <p>Выберите файл в дереве проекта.</p>
                 <div>
                   <kbd>Ctrl</kbd> + <kbd>S</kbd>
                   <span>Сохранить изменения</span>
                 </div>
               </div>
             )}
-          </section>
-          <div
-            className="resize-handle vertical"
-            role="separator"
-            aria-label="Размер Codex"
-            onPointerDown={(e) => drag("right", e)}
-          />
-          <aside className="chat-pane">
-            <CodexPanel id={id} running={!!running} onFilesChanged={changed} />
+
+              </section>
+            </div>
+            <div id="panel-steps" role="tabpanel" aria-labelledby="tab-steps" className="workbench-tab-content workbench-steps" hidden={tab !== "steps"} ref={setStepsTarget} />
           </aside>
         </div>
-        <div
-          className="resize-handle horizontal"
-          role="separator"
-          aria-label="Высота терминала"
-          onPointerDown={(e) => drag("bottom", e)}
-        />
-        <section className="bottom-pane">
-          <div className="bottom-tabs">
-            <button
-              className={bottom === "terminal" ? "active" : ""}
-              onClick={() => setBottom("terminal")}
-            >
-              <Terminal size={15} />
-              Терминал
-            </button>
-            <button
-              className={bottom === "preview" ? "active" : ""}
-              onClick={() => setBottom("preview")}
-            >
-              <Globe size={15} />
-              Предпросмотр
-            </button>
-            <button
-              className={bottom === "git" ? "active" : ""}
-              onClick={() => {
-                setBottom("git");
-                void loadGit();
-              }}
-            >
-              <GitBranch size={15} />
-              Git и GitHub
-            </button>
-            <span className="bottom-tabs-meta">/workspace</span>
-          </div>
-          <div className="bottom-content">
-            <div
-              className="terminal-slot"
-              style={{ display: bottom === "terminal" ? "block" : "none" }}
-            >
-              <TerminalPanel id={id} running={!!running} />
-            </div>
-            {bottom === "preview" && (
-              <div className="preview-panel">
-                <div className="preview-bar">
-                  <span className="muted small">
-                    Приватный предпросмотр · порт{" "}
-                    {workspace?.preview_port || 3000}
-                  </span>
-                  <button
-                    className="text-button"
-                    onClick={() => void previewStart()}
-                    disabled={busy || !running}
-                  >
-                    <RefreshCw size={13} />
-                    {preview ? "Обновить доступ" : "Открыть preview"}
-                  </button>
-                </div>
-                <div className="preview-empty">
-                  <Globe size={28} />
-                  <p>
-                    {preview ? (
-                      `Предпросмотр открыт в отдельной вкладке: ${preview}`
-                    ) : (
-                      <>
-                        Запустите приложение на <code>0.0.0.0:3000</code> в
-                        терминале,
-                        <br />
-                        затем нажмите «Открыть preview».
-                      </>
-                    )}
-                  </p>
-                  <span className="small muted">
-                    SSH-туннель: -L 8081:127.0.0.1:8081 · Chrome / Firefox ·
-                    приватный origin проекта
-                  </span>
-                </div>
-              </div>
-            )}
-            {bottom === "git" && (
-              <div className="git-panel">
-                <section>
-                  <div className="git-title">
-                    <GitBranch size={17} />
-                    <b>{git?.branch || "Git repository"}</b>
-                    <button
-                      className="icon-button"
-                      title="Обновить Git"
-                      onClick={() => void loadGit()}
-                    >
-                      <RefreshCw size={14} />
-                    </button>
-                  </div>
-                  <pre className="git-status">
-                    {typeof git?.status === "string"
-                      ? git.status
-                      : git?.status
-                        ? JSON.stringify(git.status, null, 2)
-                        : "Инициализируйте репозиторий командой git init."}
-                  </pre>
-                </section>
-                <section>
-                  <b>Автор коммитов</b>
-                  <form className="git-form" onSubmit={saveGit}>
-                    <input
-                      aria-label="Git author name"
-                      placeholder="Имя автора"
-                      value={gitName}
-                      onChange={(e) => setGitName(e.target.value)}
-                      required
-                    />
-                    <input
-                      type="email"
-                      aria-label="Git author email"
-                      placeholder="Email автора"
-                      value={gitEmail}
-                      onChange={(e) => setGitEmail(e.target.value)}
-                      required
-                    />
-                    <button className="button small-button" disabled={busy}>
-                      Сохранить
-                    </button>
-                  </form>
-                </section>
-                <section>
-                  <b>
-                    GitHub{" "}
-                    {git?.github?.connected ? (
-                      <span className="green-text">
-                        · {git.github.username || "Подключён"}
-                      </span>
-                    ) : (
-                      <span className="muted">· Не подключён</span>
-                    )}
-                  </b>
-                  <p className="small muted">
-                    Подключите GitHub этого профиля в терминале:
-                  </p>
-                  <code className="command">
-                    gh auth login --hostname github.com --git-protocol https
-                    --web
-                  </code>
-                  <p className="small muted">
-                    Для push и PR используется этот GitHub account. Автор
-                    коммитов задаётся отдельно.
-                  </p>
-                </section>
-              </div>
-            )}
-          </div>
+        {terminalOpen && <div className="resize-handle horizontal" role="separator" aria-label="Высота терминала" aria-orientation="horizontal" tabIndex={0} onKeyDown={(e) => { if (["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); setBottomHeight((v) => Math.max(130, Math.min(innerHeight - 230, v + (e.key === "ArrowUp" ? 20 : -20)))); } }} onPointerDown={(e) => drag("bottom", e)} />}
+        <section className={`workbench-terminal ${terminalOpen ? "open" : ""}`}>
+          <button className="workbench-terminal-toggle" aria-expanded={terminalOpen} onClick={() => { setTerminalOpen((v) => !v); setTerminalMounted(true); }}><Terminal size={14} /><span>Терминал</span><span className="muted small">/workspace</span>{terminalOpen ? <ChevronDown size={15} /> : <ChevronUp size={15} />}</button>
+          <div className="workbench-terminal-content" hidden={!terminalOpen}>{terminalMounted && <TerminalPanel id={id} running={!!running} />}</div>
         </section>
       </div>
-      <footer className="ide-statusbar">
-        <span>
-          <span className={running ? "tiny-dot green" : "tiny-dot"} />
-          {running ? "Среда запущена" : "Среда остановлена"}
-        </span>
-        <span>
-          {current ? current.path : "Smaartex Code"}
-          <span className="statusbar-divider">·</span>UTF-8
-          <span className="statusbar-divider">·</span>
-          {files.filter((f) => f.content !== f.saved).length
-            ? `${files.filter((f) => f.content !== f.saved).length} несохранённых`
-            : "Все изменения сохранены"}
-        </span>
-      </footer>
+      <footer className="ide-statusbar"><span><span className={running ? "tiny-dot green" : "tiny-dot"} />{running ? "Среда запущена" : "Среда остановлена"}</span><span>{files.filter((f) => f.content !== f.saved).length ? `${files.filter((f) => f.content !== f.saved).length} несохранённых файлов` : "Все изменения сохранены"}</span></footer>
       {settings && (
         <Modal title="Настройки проекта" onClose={() => setSettings(false)}>
           <form onSubmit={saveSettings}>
@@ -657,24 +437,6 @@ function WorkspaceView({ id }: { id: string }) {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
-            </label>
-            <label>
-              Контейнер предпросмотра
-              <select
-                value={previewTarget}
-                onChange={(e) =>
-                  setPreviewTarget(e.target.value as "shell" | "agent")
-                }
-              >
-                <option value="shell">
-                  Shell · сервер запущен в терминале
-                </option>
-                <option value="agent">Agent · сервер запущен Codex</option>
-              </select>
-            </label>
-            <label>
-              Порт предпросмотра
-              <input type="number" value={3000} disabled />
             </label>
             <label className="checkbox-label">
               <input
@@ -702,14 +464,12 @@ function WorkspaceView({ id }: { id: string }) {
           </form>
         </Modal>
       )}
+
+      {creatingProject && <Modal title="Новый проект" onClose={() => !busy && setCreatingProject(false)}><form onSubmit={createProject}><label>Название<input autoFocus required maxLength={80} value={projectName} onChange={(e) => setProjectName(e.target.value)} /></label><div className="modal-actions"><button type="button" className="button" onClick={() => setCreatingProject(false)}>Отмена</button><button className="button primary" disabled={busy || !projectName.trim()}>{busy ? <Busy /> : "Создать проект"}</button></div></form></Modal>}
     </div>
   );
 }
 export default function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  return (
-    <RequireSession>
-      <WorkspaceView id={id} />
-    </RequireSession>
-  );
+  return <RequireSession><WorkspaceView key={id} id={id} /></RequireSession>;
 }

@@ -43,8 +43,8 @@ services:
       - source: broker_key_control
         target: broker_key
     environment:
-      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:8080}
-      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://localhost:8081}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://app.smaartex.localhost:8080}
+      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://smaartex.localhost:8081}
       POSTGRES_DB: ${POSTGRES_DB:-smaartex-code}
       POSTGRES_USER: ${POSTGRES_USER:-smaartex-code}
       MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
@@ -106,8 +106,8 @@ services:
     environment:
       CONTROL_PLANE_URL: http://control-plane:3001
       MANAGER_URL: http://workspace-manager:3002
-      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://localhost:8081}
-      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:8080}
+      PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://smaartex.localhost:8081}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://app.smaartex.localhost:8080}
     mem_limit: 256m
   web:
     image: smaartex-web:1.0.0

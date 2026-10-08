@@ -1,0 +1,162 @@
+// UI contract test against a local Next app; all project/API data stays in this fixture.
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || '/tmp/smaartex-browser-compat/node_modules/playwright/index.mjs');
+import assert from 'node:assert/strict';
+const origin = process.env.WORKBENCH_TEST_URL || 'http://localhost:3100';
+const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+const context = await browser.newContext({ viewport: { width: 1500, height: 980 } });
+const page = await context.newPage();
+page.setDefaultTimeout(30000);
+const errors = [], requests = [], sockets = new Set();
+page.on('pageerror', (e) => errors.push(e.message));
+const workspace = { id: 'test-project', name: 'Smaartex Studio', status: 'running', preview_port: 3000, idle_sleep: true };
+const threads = [
+  { id: 'session-one', codex_thread_id: 'codex-one', title: 'Главная страница', mode: 'discuss', draft: '', review_drafts: [], turns: [] },
+  { id: 'session-two', codex_thread_id: 'codex-two', title: 'Обсуждение дизайна', mode: 'plan', draft: 'Сохранившийся черновик', review_drafts: [], turns: [] },
+];
+let changes = { isRepo: true, branch: 'main', remote: 'https://github.com/example/studio.git', revision: 'revision-1', files: [{ path: 'README.md', status: 'M', staged: false, unstaged: true, untracked: false, additions: 1, deletions: 1 }] };
+let preview = { command: '', suggestedCommand: 'npm run dev -- --hostname 0.0.0.0 --port 3000', target: 'shell', port: 3000, status: 'stopped', log: '', managed: false };
+let fileContent = '# Original\n', sequence = 0;
+function event(method, params) { for (const ws of sockets) ws.send(JSON.stringify({ method, params, sequence: ++sequence })); }
+await page.routeWebSocket('**/ws/workspaces/**/codex', (ws) => {
+  sockets.add(ws);
+  setTimeout(() => ws.send(JSON.stringify({ method: 'runtime/connected', sequence: 0, params: { busy: false, epoch: 'test', threads: {} } })), 30);
+  ws.onClose(() => sockets.delete(ws));
+});
+await page.route('http://preview.smaartex.localhost:8081/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Preview ready</h1>' }));
+await page.route('**/api/**', async (route) => {
+  const request = route.request(), url = new URL(request.url()), path = url.pathname;
+  const method = request.method(), body = request.postDataJSON();
+  requests.push({ path, method, body, query: url.search });
+  const reply = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+  if (path === '/api/me') return reply({ user: { id: 'test-user', username: 'designer', role: 'admin', timezone: 'UTC' }, csrfToken: 'fixture' });
+  if (path === '/api/workspaces') return reply({ workspaces: [workspace, { ...workspace, id: 'other-project', name: 'Другой проект', status: 'stopped' }] });
+  const base = `/api/workspaces/${workspace.id}`;
+  if (path === base) return reply({ workspace });
+  if (path === `${base}/policy`) return reply({ files: [], approved: true });
+  if (path === `${base}/codex/models`) return reply({ catalogIdentity: 'fixture', models: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'Test model', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }], defaultReasoningEffort: 'medium' }] });
+  if (path === `${base}/codex/threads`) return reply({ threads });
+  const threadId = path.match(/\/codex\/threads\/([^/]+)$/)?.[1];
+  if (threadId) {
+    const thread = threads.find((t) => t.id === threadId);
+    if (method === 'PATCH') { Object.assign(thread, body); if (body.reviewDrafts) thread.review_drafts = body.reviewDrafts; }
+    return reply({ thread });
+  }
+  if (path.endsWith('/turn')) return reply({ turn: { id: 'test-turn', status: 'inProgress' }, codex_thread_id: 'codex-one' });
+  if (path === `${base}/changes`) return reply(changes);
+  if (path === `${base}/diff`) return reply({ path: 'README.md', revision: changes.revision, diff: 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Original\n+# Updated\n' });
+  if (path === `${base}/git/action`) {
+    assert.equal(body.expectedRevision, changes.revision);
+    if (body.action === 'stage') changes.files[0] = { ...changes.files[0], staged: true, unstaged: false };
+    if (body.action === 'unstage') changes.files[0] = { ...changes.files[0], staged: false, unstaged: true };
+    if (body.action === 'commit') changes.files = [];
+    changes.revision = `revision-${requests.length}`;
+    return reply({ ok: true, changes, output: '' });
+  }
+  if (path === `${base}/git`) return reply({ authorName: 'Test', authorEmail: 'test@example.com' });
+  if (path === `${base}/files`) {
+    if (method === 'PUT') { fileContent = body.content; return reply({ ok: true }); }
+    if (url.searchParams.get('type') === 'read') return reply({ content: fileContent });
+    return reply({ entries: [{ name: 'README.md', path: 'README.md', type: 'file' }] });
+  }
+  if (path === `${base}/preview`) { if (method === 'PUT') Object.assign(preview, body); return reply(preview); }
+  if (path === `${base}/preview/start`) { preview = { ...preview, status: 'running', managed: true, log: 'Ready on :3000' }; return reply(preview); }
+  if (path === `${base}/preview/stop`) { preview = { ...preview, status: 'stopped', managed: false }; return reply(preview); }
+  if (path === `${base}/preview-ticket`) return reply({ url: 'http://preview.smaartex.localhost:8081/?ticket=fixture' });
+  return reply({ error: `Unhandled fixture route ${method} ${path}` }, 404);
+});
+try {
+  await page.goto(`${origin}/workspaces/test-project`, { waitUntil: "domcontentloaded", timeout: 120000 });
+  await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  await page.getByLabel('Задача для Codex').fill('Черновик первой сессии');
+  await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Задача для Codex"]').value === 'Сохранившийся черновик');
+  await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  assert.equal(await page.getByLabel('Задача для Codex').inputValue(), 'Черновик первой сессии');
+  assert.equal(await page.locator('.workbench-terminal-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.workbench-sessions .thread-row').count(), 2);
+  assert.equal(await page.locator('.workbench-chat .thread-row').count(), 0);
+
+  await page.getByRole('button', { name: 'Добавить README.md в коммит', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isEnabled(), true);
+  await page.getByRole('button', { name: 'В коммите', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.diff-scope [aria-pressed="true"]')?.textContent === 'В коммите');
+  await page.getByRole('button', { name: 'Все', exact: true }).click();
+  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click({ force: true });
+  await page.getByLabel('Что нужно изменить?').fill('Сделай заголовок понятнее');
+  await page.getByRole('button', { name: 'Добавить замечание', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить замечания в сообщение', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Задача для Codex"]').value.includes('Сделай заголовок понятнее'));
+  assert.match(await page.getByLabel('Задача для Codex').inputValue(), /README.md:1.*\nСделай заголовок понятнее/s);
+  assert.equal(threads[0].review_drafts.length, 1);
+  changes.revision = 'revision-after-external-edit';
+  await page.getByRole('button', { name: 'Обновить изменения', exact: true }).click();
+  await page.getByRole('button', { name: 'Перепривязать к строке', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Добавить замечания в сообщение', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Перепривязать к строке', exact: true }).click();
+  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click({ force: true });
+  assert.equal(await page.getByLabel('Что нужно изменить?').inputValue(), 'Сделай заголовок понятнее');
+  await page.getByRole('button', { name: 'Добавить замечание', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.review-stale'));
+  assert.equal(threads[0].review_drafts.length, 1);
+  assert.equal(threads[0].review_drafts[0].revision, changes.revision);
+
+
+  await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
+  await page.locator('.file-label').filter({ hasText: 'README.md' }).click();
+  await page.locator('.monaco-editor .view-lines').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('Unsaved editor draft');
+  await page.waitForFunction(() => document.querySelector('.dirty-dot'));
+  await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
+  await page.getByRole('tab', { name: 'Изменения', exact: true }).click();
+  await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
+  assert.equal(await page.locator('.dirty-dot').count(), 1);
+  assert.match(await page.locator('.monaco-editor .view-lines').textContent(), /Unsaved/);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.getByRole('link', { name: 'Другой проект', exact: true }).click();
+  assert.match(page.url(), /test-project$/);
+  await page.getByRole('button', { name: 'Сохранить (Ctrl+S)', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.dirty-dot'));
+  assert.match(fileContent, /Unsaved editor draft/);
+
+  await page.getByRole('tab', { name: 'Превью', exact: true }).click();
+  await page.getByRole('button', { name: /^Использовать:/ }).click();
+  assert.match(await page.getByLabel('Команда запуска превью').inputValue(), /--hostname/);
+  await page.getByRole('button', { name: 'Запустить сервер', exact: true }).click();
+  await page.frameLocator('iframe[title="Превью проекта"]').getByRole('heading', { name: 'Preview ready' }).waitFor();
+  await page.getByRole('button', { name: 'Журнал запуска', exact: true }).click();
+  assert.match(await page.getByLabel('Журнал запуска').textContent(), /Ready/);
+
+  await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  event('runtime/activity', { busy: true });
+  event('turn/started', { threadId: 'codex-one', turn: { id: 'active-turn' } });
+  await page.getByRole('tab', { name: 'Изменения', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.agent-working'));
+  assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isDisabled(), true);
+  event('runtime/requestUserInput', { threadId: 'codex-one', requestId: 'foreign-request', questions: [{ id: 'q', header: 'Wrong', question: 'Foreign question', options: [] }] });
+  assert.equal(await page.getByText('Foreign question', { exact: true }).count(), 0);
+  event('runtime/activity', { busy: false });
+  event('turn/completed', { threadId: 'codex-one', turn: { id: 'active-turn', status: 'completed' }, busy: false });
+  event('turn/plan/updated', { threadId: 'codex-two', plan: [{ step: 'Проверить интерфейс', status: 'completed' }, { step: 'Обновить страницу', status: 'inProgress' }] });
+  await page.getByRole('tab', { name: 'Шаги', exact: true }).click();
+  await page.getByText('Обновить страницу', { exact: true }).waitFor();
+  event('item/completed', { threadId: 'codex-two', item: { id: 'plan-item', type: 'plan', text: '1. Обновить страницу\n2. Проверить тесты' } });
+  await page.getByRole('button', { name: 'Выполнить план', exact: true }).waitFor();
+  await page.screenshot({ path: '/tmp/smaartex-workbench-desktop.png' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.getByRole('button', { name: 'Чат', exact: true }).click();
+  assert.equal(await page.locator('.workbench-chat').isVisible(), true);
+  await page.getByRole('button', { name: 'Проект', exact: true }).click();
+  assert.equal(await page.locator('.workbench-inspector').isVisible(), true);
+  await page.getByRole('tab', { name: 'Превью', exact: true }).click();
+  await page.screenshot({ path: '/tmp/smaartex-workbench-mobile.png' });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(errors.length, 0, errors.join('\n'));
+  assert.ok(requests.some((r) => r.path.endsWith('/diff') && r.query.includes('scope=staged')));
+  console.log(JSON.stringify({ passed: true, checks: ['layout and portals', 'session drafts', 'stage and diff versions', 'line comments, stale rejection and rebinding', 'Monaco dirty protection', 'preview lifecycle and iframe', 'busy across sessions', 'foreign question isolation', 'plan steps and execution card', 'mobile overflow'], apiRequests: requests.length, browserErrors: errors }));
+} finally { await browser.close(); }

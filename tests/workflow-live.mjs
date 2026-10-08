@@ -1,0 +1,52 @@
+// Explicit post-deployment smoke. Creates only a disposable workflow-check user/project.
+// Live model calls are enabled only with WORKFLOW_LIVE_CODEX=1.
+import {randomBytes,randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {writeFileSync,readFileSync,existsSync} from 'node:fs';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import {chromium} from '/tmp/smaartex-browser-compat/node_modules/playwright/index.mjs';
+const origin='http://app.smaartex.localhost:8080', transport='http://127.0.0.1:8080';
+const data={username:'workflow-check-'+Date.now(),password:randomBytes(24).toString('base64url')+'A9!',workspaceId:null,userId:null};
+const statePath='/tmp/smaartex-workflow-live-state.json';
+const checks=[];
+const listPath='/tmp/smaartex-workflow-fixtures.json';
+const fixtures=existsSync(listPath)?JSON.parse(readFileSync(listPath,'utf8')):[];
+if(existsSync(statePath)){const old=JSON.parse(readFileSync(statePath,'utf8'));if(!fixtures.some(x=>x.username===old.username))fixtures.push({username:old.username,workspaceId:old.workspaceId,userId:old.userId});}
+const save=()=>{writeFileSync(statePath,JSON.stringify(data),{mode:0o600});const entry={username:data.username,workspaceId:data.workspaceId,userId:data.userId};const at=fixtures.findIndex(x=>x.username===data.username);if(at<0)fixtures.push(entry);else fixtures[at]=entry;writeFileSync(listPath,JSON.stringify(fixtures),{mode:0o600});};
+function pass(name){checks.push(name);console.log('PASS '+name);writeFileSync('/tmp/smaartex-workflow-live-evidence.json',JSON.stringify({at:new Date().toISOString(),checks},null,2));}
+execFileSync('docker',['exec','-i','smaartex-control','node','--import','tsx','scripts/admin-user.ts'],{input:JSON.stringify({username:data.username,password:data.password,role:'user'}),stdio:['pipe','pipe','pipe']});save();
+let cookie='',csrf='',browser;
+async function req(path,method='GET',body){return new Promise((resolve,reject)=>{const encoded=body===undefined?undefined:JSON.stringify(body);const request=http.request(transport+path,{method,headers:{Host:new URL(origin).host,Origin:origin,...(cookie?{Cookie:cookie}:{}),...(csrf?{'X-CSRF-Token':csrf}:{}),...(encoded!==undefined?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(encoded)}:{})}},response=>{let raw='';response.on('data',c=>raw+=c);response.on('end',()=>{let parsed={};try{parsed=JSON.parse(raw);}catch{}resolve({status:response.statusCode,data:parsed,headers:{get:name=>Array.isArray(response.headers[name])?response.headers[name][0]:response.headers[name]}});});});request.on('error',reject);request.setTimeout(120000,()=>request.destroy(new Error('Request timeout')));request.end(encoded);});}
+async function ok(path,method='GET',body){const r=await req(path,method,body);assert.ok(r.status<300,`${method} ${path}: ${r.status} ${JSON.stringify(r.data)}`);return r.data;}
+try{
+ const login=await req('/api/auth/login','POST',{username:data.username,password:data.password});assert.equal(login.status,200);cookie=login.headers.get('set-cookie').split(';')[0];csrf=login.data.csrfToken;data.userId=login.data.user.id;save();pass('Real login at canonical origin');
+ const created=await ok('/api/workspaces','POST',{name:'Workflow release check'});data.workspaceId=created.workspace.id;save();const base='/api/workspaces/'+data.workspaceId;
+ await ok(base+'/start','POST');await ok(base+'/files?path=index.html','PUT',{content:'<!doctype html><h1>WORKFLOW_PREVIEW_OK</h1>'});
+ await ok(base+'/git','PUT',{name:'Workflow Test',email:'workflow@example.invalid'});await ok(base+'/git/action','POST',{action:'init'});
+ let changes=await ok(base+'/changes');assert.equal(changes.files[0].path,'index.html');const diff=await ok(base+'/diff?path=index.html');assert.match(diff.diff,/WORKFLOW_PREVIEW_OK/);
+ await ok(base+'/git/action','POST',{action:'stage',paths:['index.html'],expectedRevision:changes.revision});changes=await ok(base+'/changes');await ok(base+'/git/action','POST',{action:'commit',message:'Disposable workflow check',expectedRevision:changes.revision});assert.equal((await ok(base+'/changes')).files.length,0);pass('Real file, diff, stage and staged-only commit');
+ const models=await ok(base+'/codex/models');const model=models.models.find(m=>m.model==='gpt-6-luna')||models.models.find(m=>m.isDefault)||models.models[0];assert.ok(model);
+ const thread=(await ok(base+'/codex/threads','POST',{title:'Workflow check',mode:'discuss',model:model.model})).thread;
+ await ok(base+'/codex/threads/'+thread.id,'PATCH',{title:'Сохранённая проверка',draft:'Server draft',mode:'plan',reviewDrafts:[{id:'note',path:'index.html',side:'new',line:1,revision:changes.revision,text:'Review draft'}]});
+ let saved=(await ok(base+'/codex/threads/'+thread.id)).thread;assert.equal(saved.draft,'Server draft');assert.equal(saved.review_drafts.length,1);pass('Session metadata and server drafts');
+ // Exercise an empty thread across both runtime permission transitions without inference.
+ const inspect=()=>JSON.parse(execFileSync('docker',['inspect',`smaartex-ws-${data.workspaceId}-agent`],{encoding:'utf8'}))[0];assert.equal(inspect().Mounts.find(m=>m.Destination==='/workspace').RW,false);pass('Discuss session uses immutable project mount');
+ if(process.env.WORKFLOW_LIVE_CODEX==='1'){
+  async function turn(mode,text){const r=await ok(base+'/codex/threads/'+thread.id+'/turn','POST',{mode,text,model:model.model,effort:model.defaultReasoningEffort||'low',requestId:randomUUID()});let latest;for(let i=0;i<120;i++){await new Promise(resolve=>setTimeout(resolve,1000));latest=(await ok(base+'/codex/threads/'+thread.id)).thread;const current=latest.turns?.find(t=>t.id===r.turn?.id);if(latest.activeTurn===r.turn?.id)continue;if(current?.status==='completed')return latest;if(current?.status==='failed'&&current.error)throw new Error(mode+' failed: '+JSON.stringify(current.error));}throw new Error(mode+' timeout');}
+  await turn('discuss','Прочитай index.html и ответь одним предложением, какой там заголовок. Файлы не изменяй.');assert.equal(inspect().Mounts.find(m=>m.Destination==='/workspace').RW,false);pass('Real Discuss turn reads project without writes');
+  await turn('plan','Составь короткий план добавления файла marker.txt с одной строкой WORKFLOW_EXECUTE_OK. Требования полные, вопросов нет. Не выполняй план.');saved=(await ok(base+'/codex/threads/'+thread.id)).thread;assert.ok(saved.last_plan);assert.equal((await ok(base+'/changes')).files.length,0);pass('Real Plan turn persists proposal without changing files');
+  await turn('execute','Выполни план: создай только marker.txt со строкой WORKFLOW_EXECUTE_OK. Прочитай файл для проверки. Без коммитов и без других правок.');assert.match((await ok(base+'/files?type=read&path=marker.txt')).content,/WORKFLOW_EXECUTE_OK/);assert.equal(inspect().Mounts.find(m=>m.Destination==='/workspace').RW,true);pass('Real Execute turn resumes same session and writes intended file');
+ }
+ await ok(base+'/files?path=preview-fixture.cjs','PUT',{content:`const http=require('node:http'),crypto=require('node:crypto');const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<h1>WORKFLOW_PREVIEW_OK</h1>');});server.on('upgrade',(req,socket)=>{const accept=crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: '+accept+'\\r\\n\\r\\n');socket.write(Buffer.concat([Buffer.from([129,6]),Buffer.from('HMR_OK')]));});server.listen(3000,'0.0.0.0');`});
+ await ok(base+'/preview','PUT',{command:'node preview-fixture.cjs',target:'shell'});await ok(base+'/preview/start','POST');for(let i=0;i<20;i++){if((await ok(base+'/preview')).status==='running')break;await new Promise(r=>setTimeout(r,500));}
+ browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1500,height:980}});await context.addCookies([{name:cookie.slice(0,cookie.indexOf('=')),value:cookie.slice(cookie.indexOf('=')+1),url:origin,httpOnly:true,sameSite:'Strict'}]);const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin+'/workspaces/'+data.workspaceId);await page.getByRole('tab',{name:'Превью',exact:true}).click();await page.frameLocator('iframe[title="Превью проекта"]').getByText('WORKFLOW_PREVIEW_OK').waitFor({timeout:30000});const previewFrame=page.frames().find(f=>f.url().includes('.smaartex.localhost:8081'));assert.ok(previewFrame);assert.equal(await previewFrame.evaluate(()=>document.cookie),'');assert.ok(!(await context.cookies(previewFrame.url())).some(c=>c.name==='smaartex_session'));assert.equal(errors.length,0,errors.join('\n'));await page.screenshot({path:'/tmp/smaartex-workflow-live.png'});pass('Real browser embeds authenticated preview on isolated origin without app cookie');
+ const hmr=await previewFrame.evaluate(()=>new Promise((resolve,reject)=>{const socket=new WebSocket(location.origin.replace('http:','ws:')+'/hmr');const timer=setTimeout(()=>{socket.close();reject(new Error('HMR timeout'));},10000);socket.onmessage=e=>{clearTimeout(timer);socket.close();resolve(e.data);};socket.onerror=()=>{clearTimeout(timer);reject(new Error('HMR websocket failed'));};}));assert.equal(hmr,'HMR_OK');pass('Authenticated preview WebSocket upgrade delivers HMR data');
+ await ok(base+'/preview/stop','POST');assert.equal((await ok(base+'/preview')).status,'stopped');pass('Preview process stops and reports stopped');
+ await page.reload();await page.getByRole('button',{name:'Сохранённая проверка',exact:true}).waitFor();pass('Existing session survives browser reload');
+}finally{
+ await browser?.close();
+ if(data.workspaceId)await req('/api/workspaces/'+data.workspaceId,'DELETE',{confirm:'Workflow release check'}).catch(()=>{});
+ // Disable disposable login even after a failure. Full storage cleanup is performed by release runner.
+ execFileSync('docker',['exec','-i','smaartex-control','node','--input-type=module','--import','tsx'],{input:`import {pool} from './packages/db/index.ts'; await pool.query('UPDATE users SET disabled=true WHERE username=$1',[${JSON.stringify(data.username)}]); await pool.query('DELETE FROM user_sessions WHERE user_id=(SELECT id FROM users WHERE username=$1)',[${JSON.stringify(data.username)}]);await pool.end();`,stdio:['pipe','pipe','pipe']});
+}

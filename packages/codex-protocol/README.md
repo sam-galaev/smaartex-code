@@ -4,10 +4,22 @@
 
 The remaining workspace RPC operations are a narrow server-selected allowlist verified against the same generated protocol and exercised by `tests/codex-runtime.test.mjs`, `tests/manager-thread-live.mjs`, and the real binary privacy tests. They are never a generic browser-facing RPC tunnel.
 
+## Workflow adapter
+
+Conversation modes are application types in `packages/shared/workflow.ts`, not modifications to the generated native protocol. The public API accepts `discuss`, `plan` or `execute`; the manager translates each turn into explicit `approvalPolicy`, `sandboxPolicy`, `collaborationMode`, model/reasoning and developer instructions. Only `plan` uses native collaboration mode `plan`; discussion and execution use `default` with different server-owned instructions and Docker permissions.
+
+All modes use `externalSandbox`. Discussion/planning enforce read-only project and Git credential mounts by recreating the idle Agent container, retaining CODEX_HOME and the independent Shell container. Execution restores writable mounts. The manager verifies the project mount before the turn and refuses to start if permissions cannot be applied. This is not the native nested `readOnly` sandbox, which failed under the deployed Docker restrictions. See [compatibility findings](../../docs/CODEX_COMPATIBILITY.md#conversation-modes-and-runtime-state-2026-10-08).
+
+The bridge maps `item/tool/requestUserInput` into a session-scoped `runtime/requestUserInput`; replies use the authenticated HTTP API. It persists `turn/plan/updated`, completed native plan items and `<proposed_plan>` text through the manager's plan callback. Browser reconnect receives `runtime/connected` with epoch, busy state and per-thread snapshots, then sequenced events. Matching live start/completion events reconcile temporarily stale native `thread/read` turn statuses. Pending questions and status overlays are in-memory; saved plans and native history survive runtime replacement.
+
+`tests/workflow-modes.test.mjs`, `tests/workflow-routes.test.mjs`, `tests/chat-state.test.mjs` and `tests/workflow-runtime.test.mjs` cover the workflow contract, permissions and recovery. Existing generated files remain unchanged. The SIWC `workspace_agents`/web-search wire adaptation belongs to auth-broker, not this protocol package.
+
+## Regeneration
+
 Regeneration for a reviewed pinned version:
 
 ```sh
 CODEX_HOME=/path/to/empty/protected/home vendor/codex app-server generate-ts --out /tmp/codex-generated
 ```
 
-Copy these three files unchanged, review protocol changes and rerun the privacy/first-thread compatibility tests before deploying an upgrade.
+Copy these three files unchanged, review protocol changes and rerun the privacy, first-thread, workflow-mode and reconnect compatibility tests before deploying an upgrade. Version selection and idle-workspace rollout are managed by the update workflow described in [OPERATIONS.md](../../OPERATIONS.md).

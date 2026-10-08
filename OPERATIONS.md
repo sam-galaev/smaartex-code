@@ -13,7 +13,9 @@
 - `/srv/smaartex-code/workspaces/<id>/project`: проект и установленные в него зависимости.
 - `shell-home`, `agent-home`, `codex-home`: отдельные постоянные HOME и Codex state.
 - `/srv/smaartex-code/users/<id>/git`: Git config, `gh/`, `ssh/` конкретного внутреннего профиля.
-- `/srv/smaartex-code/manager/registry.json`: сопоставление UUID, владельцев, сетевых слотов и Codex threads.
+- `/srv/smaartex-code/manager/registry.json`: сопоставление UUID, владельцев, сетевых слотов, Codex threads, сохранённых планов и режима доступа агента.
+- `/srv/smaartex-code/manager/preview/<id>.json`: команда запуска и выбранный Shell/Agent.
+- `<shell-home|agent-home>/.local/state/smaartex-preview`: состояние управляемого процесса и ограниченный журнал; сам процесс после остановки не возобновляется автоматически.
 - `/srv/smaartex-code/secrets/openai/oauth-record`: шифрованная центральная OAuth запись. Не копировать в workspace.
 - `/srv/smaartex-code/secrets/app`: внутренние сервисные ключи и ключ резервного копирования, права `0600`.
 - `/srv/smaartex-code/backups`: зашифрованные резервные копии, доступ root.
@@ -32,13 +34,13 @@ Workspace delete — quarantine: контейнеры останавливают
 
 Прямой выход workspace в интернет закрыт. HTTP/HTTPS через Squid разрешены для npm, Node, PyPI, Python, GitHub, Debian/Ubuntu и указанных в `infra/squid.conf` источников зависимостей. Для новой зависимости добавляйте точный необходимый домен после проверки. Private/link-local/metadata IP адреса блокируются даже при разрешённом DNS имени. Raw SSH в GitHub не разрешён текущим egress: используйте Git HTTPS и `gh auth setup-git`.
 
-Preview слушает только порт 3000 внутри выбранного Shell/Agent. Каждому workspace соответствует отдельный `<id>.localhost:8081`, cookie host-only и HttpOnly; доступ проверяется на каждом HTTP запросе и WS upgrade. Cookie приложения не передаётся проекту. Проектный Set-Cookie подавляется; полноценная разработка собственной cookie-auth потребует отдельной согласованной политики cookie namespace. HTTP+WebSocket/HMR поддерживаются. В SSH-режиме preview открывается отдельной вкладкой; личный браузер не доступен агенту.
+Preview слушает только порт 3000 внутри выбранного Shell/Agent. Каждому workspace соответствует отдельный `<id>.smaartex.localhost:8081`, cookie host-only и HttpOnly; доступ проверяется на каждом HTTP запросе и WS upgrade. Cookie приложения не передаётся проекту. Проектный Set-Cookie подавляется; полноценная разработка собственной cookie-auth потребует отдельной согласованной политики cookie namespace. HTTP+WebSocket/HMR поддерживаются. В SSH-режиме preview доступен внутри интерфейса и в отдельной вкладке; личный браузер не доступен агенту.
 
 ## Codex / ChatGPT
 
 Начальная проверенная версия Codex — `0.161.0`; далее стабильные версии выбирает еженедельный updater. Точная версия и immutable image ID хранятся отдельно для каждой среды. Отдельный процесс и `CODEX_HOME` для каждого workspace; история содержится только в Codex store. Control-plane хранит UUID-связи и метаданные, не дублирует transcript.
 
-При каждом старте/turn проверяются реальная версия, effective config, enforced requirements и MCP registry. Broker проверяет разрешённые локальные tools и структуру каждого исходящего Responses запроса, затем подставляет единственный текущий OAuth access token. Неподдерживаемый инструмент блокирует запрос. Личная память, Apps, плагины, MCP, hooks, web/browser/computer tools отключены.
+При каждом старте/turn проверяются реальная версия, effective config, enforced requirements и MCP registry. Broker проверяет разрешённые локальные tools и структуру каждого исходящего Responses запроса, затем подставляет единственный текущий OAuth access token. Неподдерживаемый инструмент блокирует запрос. Личная память, Apps, плагины, MCP, hooks и browser/computer tools отключены. Code Mode, локальные субагенты и веб-поиск разрешены; набор проверяется runtime-аудитом и broker.
 
 Disconnect удаляет центральную запись и использует официальный revoke при доступности; файлы, Git и локальная история сохраняются. Терминальный `invalid_grant` требует повторного входа. Plan/rate-limit ошибки отображаются без удаления данных. Все профили расходуют одну квоту владельца.
 
@@ -115,3 +117,33 @@ systemctl list-timers smaartex-codex-update.timer
 Проверка реального транспорта выявила SSE с заголовком `application/json`. Для успешных Responses-запросов с `stream:true` обработка событий, переименование инструментов и наблюдение лимитов теперь выполняются независимо от этого заголовка; регрессионный OAuth-fixture воспроизводит такой ответ. HTTP-ошибки продолжают передаваться отдельно.
 
 Нативный runtime сохраняет plaintext-параметры адаптированных tools внутри оболочки `encrypted_content`; адаптер извлекает такой текст целиком. Настоящие старые opaque-значения с префиксом `gAAAA` не расшифровываются и отклоняются явно. Live-проверка проверяет именно собственный ответ дочернего агента, а не пересказ/вычисление родителя.
+
+## Обновление рабочего интерфейса и preview
+
+Канонический адрес SSH-интерфейса: `http://app.smaartex.localhost:8080`, корень preview: `http://smaartex.localhost:8081`. В `infra/.env` соответствующие значения задаются через `APP_PUBLIC_URL` и `PREVIEW_PUBLIC_URL`. SSH forwards остаются на `127.0.0.1` как прежде. Caddy перенаправляет старые адреса интерфейса на новый; health endpoint продолжает отвечать напрямую. При первом переходе потребуется повторный вход, поскольку cookie привязана к прежнему hostname.
+
+Миграция `003_workflow.sql` добавляет режимы и черновики к существующим сессиям. Исходные threads и история не удаляются. Команды preview лежат в `manager/preview/<workspace-id>.json`, данные процесса и ограниченный журнал — в home выбранного контейнера. Остановка рабочей среды останавливает preview; автоматического запуска серверов после восстановления нет.
+
+Перед выпуском выполняются существующие тесты, `npm run test:workflow`, web typecheck/build и browser smoke. Сохраните прежние platform/web images, выполните `scripts/backup.sh`, затем пересоберите и замените сервисы. Миграция добавочная; при откате приложения дополнительные поля можно оставить. Для отката адресов восстановите согласованно Caddyfile, два PUBLIC_URL и образы.
+
+Режимы «Обсудить» и «План» используют read-only bind mount проекта в agent-container. Переключение между этими режимами и «Делать» пересоздаёт только контейнер агента, сохраняя его home и историю. Терминал и Shell-preview продолжают работать. Сервер preview, запущенный внутри Agent, при таком переключении останавливается; для постоянного превью выбирайте Shell.
+
+Образы до обновления рабочего цикла: `smaartex-platform:pre-workflow-20261008` и `smaartex-web:pre-workflow-20261008`. Предыдущие адреса/Caddy сохранены в `/srv/smaartex-code/backups/workflow-release/` с доступом только root.
+
+## Проверка рабочего цикла
+
+Локальные проверки без обращения к модели:
+
+```sh
+npm test
+npm run test:workflow
+npm run test:runtime
+npm run test:rollout
+npm run typecheck
+npm run typecheck --workspace @smaartex/web
+npm run build --workspace @smaartex/web
+```
+
+Runtime/preview/rollout тесты используют изолированные Docker fixtures. Браузерный контрактный тест `apps/web/tests/workbench.mjs` запускается против отдельно поднятого Next-сервера (по умолчанию `http://localhost:3100`, переопределение `WORKBENCH_TEST_URL`). API и WebSockets в нём подменены тестовыми ответами; он не является проверкой production inference. В текущем тестовом окружении Playwright установлен в `/tmp/smaartex-browser-compat`.
+
+`node tests/workflow-live.mjs` — намеренная проверка действующей установки: создаёт временный профиль и проект, выполняет локальные Git-действия и проверяет настоящее preview/WS в Chromium. `WORKFLOW_LIVE_CODEX=1 node tests/workflow-live.mjs` дополнительно расходует квоту подключённого ChatGPT на три реальных хода. Эти команды не входят в обычное обновление. В `finally` проект помещается в карантин, профиль блокируется и его сессии отзываются; физическое удаление данных не выполняется самим тестом. Его IDs и временный пароль находятся только в root-only `/tmp/smaartex-workflow-live-state.json`, список fixtures — в `/tmp/smaartex-workflow-fixtures.json`. Полную очистку выполняйте только для записанных тестовых IDs, учитывая registry, БД, контейнеры, сети и каталоги. После последней приёмки все эти fixtures и временные credentials удалены.

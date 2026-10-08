@@ -3,6 +3,8 @@ import type { InitializeResponse } from '../../../packages/codex-protocol/genera
 import { PassThrough } from 'node:stream';
 import type Docker from 'dockerode';
 import type { WebSocket } from 'ws';
+import {randomUUID} from 'node:crypto';
+import type {SavedPlan} from '../../../packages/shared/workflow.ts';
 
 const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','artifact','realtime_conversation'];
 
@@ -10,12 +12,18 @@ export class CodexBridge {
   docker: Docker;
   container: Docker.Container;
   onThread: (id:string)=>Promise<void>;
+  onPlan: (id:string,plan:SavedPlan)=>Promise<void>;
   stream: any;
   sequence=0;
   nextId=1;
   busy=false;
   activeTurns=new Set<string>();
   activeChildren=new Set<string>();
+  turnThreads=new Map<string,string>();
+  turnOutcomes=new Map<string,{threadId:string;status:'completed'|'interrupted'|'failed';error:any}>();
+  childParents=new Map<string,string>();
+  plans=new Map<string,SavedPlan>();
+  epoch=randomUUID();
   version="";
   ready=false;
   closed=false;
@@ -26,8 +34,9 @@ export class CodexBridge {
   // Native thread/start has no rollout file until the first turn. Keep the actual
   // native response for that short interval; resuming it would incorrectly fail.
   freshThreads=new Map<string,any>();
-  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>) {
-    this.docker=docker; this.container=container; this.onThread=onThread;
+  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>,onPlan:(id:string,plan:SavedPlan)=>Promise<void>=async()=>{},savedPlans:{[id:string]:SavedPlan}={}) {
+    this.docker=docker; this.container=container; this.onThread=onThread;this.onPlan=onPlan;
+    this.plans=new Map(Object.entries(savedPlans));
   }
   async start(allowInstructions:boolean) {
     const args=['codex','app-server','--strict-config','--listen','stdio://'];
@@ -65,8 +74,12 @@ export class CodexBridge {
     }
     if(message.id!==undefined) {
       if(message.method==='item/tool/requestUserInput') {
-        this.questions.set(String(message.id),message);
-        const event={sequence:++this.sequence,method:'runtime/requestUserInput',params:{requestId:String(message.id),...message.params}};
+        if(typeof message.params?.threadId!=='string'||typeof message.params?.turnId!=='string'){
+          this.stream.write(JSON.stringify({id:message.id,error:{code:-32602,message:'Question has no session context'}})+'\n');return;
+        }
+        const requestId=`${this.epoch}:${message.id}`;
+        this.questions.set(requestId,message);
+        const event={sequence:++this.sequence,method:'runtime/requestUserInput',params:{...message.params,requestId,rootThreadId:this.rootThread(message.params.threadId)}};
         this.events.push(event);if(this.events.length>1000)this.events.shift();
         for(const peer of this.peers)if(peer.readyState===1)peer.send(JSON.stringify(event));
         return;
@@ -75,21 +88,48 @@ export class CodexBridge {
       this.stream.write(JSON.stringify({id:message.id,error:{code:-32601,message:'Server requests prohibited by runtime policy'}})+'\n');
       return;
     }
-    if(message.method==='turn/started') {this.activeTurns.add(message.params?.turn?.id||message.params?.threadId);this.busy=true;if(message.params?.threadId)this.freshThreads.delete(message.params.threadId);}
-    if(message.method==='turn/completed') {this.activeTurns.delete(message.params?.turn?.id||message.params?.threadId);this.busy=this.activeTurns.size>0||this.activeChildren.size>0;this.questions.clear();this.events=this.events.filter(x=>x.method!=='runtime/requestUserInput');}
+    if(message.method==='turn/started') {const id=message.params?.turn?.id||message.params?.threadId;this.activeTurns.add(id);if(message.params?.threadId)this.turnThreads.set(id,message.params.threadId);this.busy=true;if(message.params?.threadId)this.freshThreads.delete(message.params.threadId);}
+    if(message.method==='turn/completed') {
+      const id=message.params?.turn?.id||message.params?.threadId;this.activeTurns.delete(id);this.turnThreads.delete(id);this.busy=this.activeTurns.size>0||this.activeChildren.size>0;
+      const turn=message.params?.turn;
+      if(turn?.id&&message.params?.threadId&&['completed','interrupted','failed'].includes(turn.status)){
+        this.turnOutcomes.set(turn.id,{threadId:message.params.threadId,status:turn.status,error:turn.error??null});
+        if(this.turnOutcomes.size>200)this.turnOutcomes.delete(this.turnOutcomes.keys().next().value!);
+      }
+      for(const [requestId,question] of this.questions)if(question.params.threadId===message.params?.threadId&&question.params.turnId===id)this.questions.delete(requestId);
+      this.events=this.events.filter(x=>x.method!=='runtime/requestUserInput'||this.questions.has(x.params.requestId));
+    }
     const item=message.params?.item;
     if((message.method==='item/started'||message.method==='item/completed')&&item?.type==='subAgentActivity'){
-      if(item.kind==='started')this.activeChildren.add(item.agentThreadId);
-      if(item.kind==='completed'||item.kind==='interrupted')this.activeChildren.delete(item.agentThreadId);
+      if(item.kind==='started'){this.activeChildren.add(item.agentThreadId);if(message.params?.threadId)this.childParents.set(item.agentThreadId,message.params.threadId);}
+      if(item.kind==='completed'||item.kind==='interrupted'){
+        this.activeChildren.delete(item.agentThreadId);
+        for(const [id,question] of this.questions)if(question.params.threadId===item.agentThreadId)this.questions.delete(id);
+        this.events=this.events.filter(event=>event.method!=='runtime/requestUserInput'||this.questions.has(event.params.requestId));
+      }
       this.busy=this.activeTurns.size>0||this.activeChildren.size>0;
     }
     if(message.method==='thread/started' && message.params?.thread?.id) void this.onThread(message.params.thread.id).catch(()=>this.close());
+    const threadId=message.params?.threadId;
+    const proposedPlan=item?.type==='agentMessage'&&typeof item.text==='string'?item.text.match(/<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>/)?.[1]:undefined;
+    if(threadId&&(message.method==='turn/plan/updated'||message.method==='item/completed'&&(item?.type==='plan'||proposedPlan!==undefined))){
+      const current=this.plans.get(threadId)||{last_plan:null,plan:[],plan_explanation:null};
+      const next=message.method==='turn/plan/updated'
+        ?{...current,plan:(message.params.plan||[]).slice(0,100),plan_explanation:message.params.explanation||null}
+        :{...current,last_plan:String(proposedPlan??item.text??'').slice(0,100000)};
+      this.plans.set(threadId,next);void this.onPlan(threadId,next).catch(()=>this.close());
+    }
     // Account/config/analytics notifications are not a browser-facing channel.
     if(!/^(thread\/|turn\/|item\/|error$)/.test(message.method||''))return;
-    const event={sequence:++this.sequence,method:message.method,params:message.params};
+    const event={sequence:++this.sequence,method:message.method,params:threadId?{...message.params,rootThreadId:this.rootThread(threadId)}:message.params};
     this.events.push(event);if(this.events.length>1000)this.events.shift();
     const json=JSON.stringify(event);
     for(const peer of this.peers)if(peer.readyState===1)peer.send(json);
+    if(message.method==='turn/started'||message.method==='turn/completed'||item?.type==='subAgentActivity'){
+      const activity={sequence:++this.sequence,method:'runtime/activity',params:{busy:this.busy,threadId:threadId?this.rootThread(threadId):undefined}};
+      this.events.push(activity);if(this.events.length>1000)this.events.shift();
+      for(const peer of this.peers)if(peer.readyState===1)peer.send(JSON.stringify(activity));
+    }
   }
   async call(method:string,params:any):Promise<any> {
     if(this.closed) return Promise.reject(new Error('Codex process disconnected'));
@@ -107,6 +147,14 @@ export class CodexBridge {
       const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('Codex RPC timeout'));},60000);
       this.pending.set(id,{resolve,reject,timer});
       this.stream.write(JSON.stringify({id,method,params})+'\n');
+    }).catch(async(error:any)=>{
+      // A never-used native thread has no rollout. Recreate only a recorded
+      // empty thread after a mode/container change, retaining its public ID in
+      // control-plane metadata. Never replace a session with real history.
+      if(method==='thread/resume'&&this.freshThreads.has(params.threadId)&&/no rollout found|rollout.*not found|thread not loaded:|thread not found:|thread [0-9a-f-]{36} not found/i.test(error.message||'')){
+        const {threadId,...options}=params;const replacement=await this.call('thread/start',options);this.freshThreads.delete(threadId);return {...replacement,replacedThreadId:threadId};
+      }
+      throw error;
     });
     if(method==='thread/start'&&result.thread?.id)this.freshThreads.set(result.thread.id,result);
     if(method==='turn/start')this.freshThreads.delete(params.threadId);
@@ -137,23 +185,50 @@ export class CodexBridge {
     if(effectiveFeatures.data?.find((x:any)=>x.name==='skip_host_skill_discovery')?.enabled!==true)throw new Error('Privacy policy violation: skill discovery active');
     return {verified:true,forbiddenFeatures:prohibited.length,mcpServers:0,enabledSkills:0};
   }
-  respond(requestId:string,answers:any) {
+  rootThread(threadId:string) {
+    const seen=new Set<string>();let current=threadId;
+    while(this.childParents.has(current)&&!seen.has(current)){seen.add(current);current=this.childParents.get(current)!;}
+    return current;
+  }
+  snapshot(threadId:string) {
+    const plan=this.plans.get(threadId)||{last_plan:null,plan:[],plan_explanation:null};
+    const pendingQuestions=[...this.questions.entries()].filter(([,q])=>this.rootThread(q.params.threadId)===threadId).map(([requestId,q])=>({requestId,...q.params,rootThreadId:threadId}));
+    const activeTurn=[...this.turnThreads.entries()].find(([,id])=>id===threadId)?.[0]||null;
+    return {...plan,activeTurn,pendingQuestions};
+  }
+  reconcileTurns(threadId:string,turns:any[]) {
+    // Native thread/read hydrates persisted rollout history. Its tail can still
+    // look interrupted while the live turn runs or its completion is flushing.
+    // Override only status/error witnessed in this runtime, never infer success.
+    return turns.map(turn=>{
+      if(this.turnThreads.get(turn.id)===threadId)return {...turn,status:'inProgress',error:null};
+      const outcome=this.turnOutcomes.get(turn.id);
+      return outcome?.threadId===threadId?{...turn,status:outcome.status,error:outcome.error}:turn;
+    });
+  }
+  respond(threadId:string,requestId:string,answers:any) {
     const request=this.questions.get(requestId);
-    if(!request)throw new Error('Pending question not found');
+    if(!request||this.rootThread(request.params.threadId)!==threadId)throw Object.assign(new Error('Pending question not found in this session'),{statusCode:404});
     const safe:any={};
     for(const question of request.params.questions||[]){const answer=answers?.[question.id]?.answers;if(!Array.isArray(answer)||answer.length>10||answer.some((x:any)=>typeof x!=='string'||x.length>10000))throw new Error('Invalid question answer');safe[question.id]={answers:answer};}
     this.questions.delete(requestId);this.events=this.events.filter(x=>!(x.method==='runtime/requestUserInput'&&x.params.requestId===requestId));this.stream.write(JSON.stringify({id:request.id,result:{answers:safe}})+'\n');
+    const event={sequence:++this.sequence,method:'runtime/questionResolved',params:{threadId,requestId}};
+    this.events.push(event);if(this.events.length>1000)this.events.shift();
+    for(const peer of this.peers)if(peer.readyState===1)peer.send(JSON.stringify(event));
     return {answered:true};
   }
   attach(peer:WebSocket,after=0) {
     this.peers.add(peer);
-    peer.send(JSON.stringify({sequence:this.sequence,method:'runtime/connected',params:{busy:this.busy}}));
+    const ids=new Set([...this.plans.keys(),...this.turnThreads.values(),...[...this.questions.values()].map(q=>this.rootThread(q.params.threadId))]);
+    const threads=Object.fromEntries([...ids].map(id=>[id,this.snapshot(id)]));
+    peer.send(JSON.stringify({sequence:this.sequence,method:'runtime/connected',params:{busy:this.busy,epoch:this.epoch,threads}}));
+    if(after>this.sequence)after=0;
     for(const event of this.events)if(event.sequence>after)peer.send(JSON.stringify(event));
     peer.on('close',()=>this.peers.delete(peer));
     peer.on('message',(raw)=>{try{const x=JSON.parse(raw.toString());if(x.type==='replay'&&Number.isSafeInteger(x.after))for(const e of this.events)if(e.sequence>x.after)peer.send(JSON.stringify(e));}catch{peer.close(1008);}});
   }
   close(code=1012,reason='Codex process restarted') {
-    if(this.closed)return;this.closed=true;this.ready=false;this.busy=false;this.activeTurns.clear();this.activeChildren.clear();
+    if(this.closed)return;this.closed=true;this.ready=false;this.busy=false;this.activeTurns.clear();this.activeChildren.clear();this.turnThreads.clear();this.turnOutcomes.clear();this.questions.clear();
     this.stream?.destroy();
     for(const waiter of this.pending.values()){clearTimeout(waiter.timer);waiter.reject(new Error('Codex process disconnected'));}this.pending.clear();
     for(const peer of this.peers)peer.close(code,reason);this.peers.clear();
