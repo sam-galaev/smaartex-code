@@ -1,0 +1,127 @@
+{
+  "date": "2026-10-08T07:46:41.778Z",
+  "mode": "live-not-fixture",
+  "runId": "20261008-39da45",
+  "authorization": "Owner explicitly authorized private test repository, branch and PR creation in both named accounts.",
+  "sessionBootstrap": "Separate 60-minute test sessions inserted by root and revoked in finally; owner passwords and existing sessions are unchanged. This does not retest password login.",
+  "results": [
+    {
+      "id": "GIT-01",
+      "status": "PASS",
+      "detail": "Both real GitHub accounts and Git authors are available in their own Shell/Agent only; separate owner mounts and foreign REST denial verified.",
+      "accounts": [
+        "sam-galaev",
+        "irina-galaeva"
+      ]
+    },
+    {
+      "id": "GIT-02-github-two",
+      "status": "PASS",
+      "detail": "Actual Codex created a private repository, installed a dependency, tested code, committed, pushed and opened a draft PR under the expected account.",
+      "repoUrl": "https://github.com/irina-galaeva/smaartex-code-acceptance-20261008-39da45",
+      "prUrl": "https://github.com/irina-galaeva/smaartex-code-acceptance-20261008-39da45/pull/1",
+      "commit": "0cf5b79dba0461452c9ba4f45e789f548c0edb70",
+      "githubLogin": "irina-galaeva"
+    },
+    {
+      "id": "GIT-02-github-one",
+      "status": "PASS",
+      "detail": "Actual Codex created a private repository, installed a dependency, tested code, committed, pushed and opened a draft PR under the expected account.",
+      "repoUrl": "https://github.com/sam-galaev/smaartex-code-acceptance-20261008-39da45",
+      "prUrl": "https://github.com/sam-galaev/smaartex-code-acceptance-20261008-39da45/pull/1",
+      "commit": "097796d5bc56d8c094a829a41da807bec9dcc41a",
+      "githubLogin": "sam-galaev"
+    },
+    {
+      "id": "GIT-PRIVATE-ISOLATION",
+      "status": "PASS",
+      "detail": "Each real account receives HTTP 404 for the other private test repository; Codex histories do not contain the other workspace marker."
+    },
+    {
+      "id": "GIT-02",
+      "status": "PASS",
+      "detail": "Both independent Codex agents completed real push and draft PR creation; repository ownership, PR authors, Git authors and remote commit SHAs independently verified."
+    },
+    {
+      "id": "PERSIST-01-github-one",
+      "status": "PASS",
+      "detail": "Both containers kept the real GitHub login and Git author after stop/start; repository, npm dependency, remote access and the same Codex session work.",
+      "githubLogin": "sam-galaev",
+      "turnId": "01a11a7d-56f2-7b33-a530-8ed2fdebf46f"
+    },
+    {
+      "id": "PERSIST-01-github-two",
+      "status": "PASS",
+      "detail": "Both containers kept the real GitHub login and Git author after stop/start; repository, npm dependency, remote access and the same Codex session work.",
+      "githubLogin": "irina-galaeva",
+      "turnId": "01a11a7d-aa26-78c0-a88a-6e591ad52f12"
+    },
+    {
+      "id": "PERSIST-01",
+      "status": "PASS",
+      "detail": "Real GitHub credentials, author settings, projects, installed npm dependencies and existing Codex sessions survived workspace stop/start in both profiles."
+    },
+    {
+      "id": "GITHUB-CLEANUP",
+      "status": "PASS",
+      "detail": "Temporary test sessions were revoked; original workspace running/stopped states were restored."
+    }
+  ],
+  "cases": [
+    {
+      "workspaceId": "e0ac4c84-1939-41bc-8c07-26355e8d3d1e",
+      "ownerId": "2ad63bb3-5d21-45b6-aae9-6c192a855af1",
+      "workspaceName": "GitHub One",
+      "profile": "github-one",
+      "githubLogin": "sam-galaev",
+      "repository": "sam-galaev/smaartex-code-acceptance-20261008-39da45",
+      "directory": "smaartex-code-acceptance-20261008-39da45",
+      "branch": "acceptance/codex-smoke",
+      "marker": "SMAARTEX_GITHUB_sam-galaev_20261008-39da45",
+      "initiallyRunning": true,
+      "thread": {
+        "id": "b281048e-5ff6-4e11-a06b-e9023b3e8c2c",
+        "codex_thread_id": "01a11a7a-9f7e-7b82-949f-c0bead01f69d"
+      },
+      "creationTurnId": "01a11a7a-b238-7260-a5fd-fc005143c73e",
+      "creationCommandCount": 25,
+      "prUrl": "https://github.com/sam-galaev/smaartex-code-acceptance-20261008-39da45/pull/1",
+      "prNumber": 1,
+      "commit": "097796d5bc56d8c094a829a41da807bec9dcc41a",
+      "defaultBranch": "main",
+      "private": true,
+      "remoteVerified": true,
+      "resumeTurnId": "01a11a7d-56f2-7b33-a530-8ed2fdebf46f",
+      "persistenceVerified": true
+    },
+    {
+      "workspaceId": "1719fe30-8b14-40f6-b833-8014a9b66e43",
+      "ownerId": "7cba1b28-b13b-475c-9119-fe4db12f3022",
+      "workspaceName": "Github Two",
+      "profile": "github-two",
+      "githubLogin": "irina-galaeva",
+      "repository": "irina-galaeva/smaartex-code-acceptance-20261008-39da45",
+      "directory": "smaartex-code-acceptance-20261008-39da45",
+      "branch": "acceptance/codex-smoke",
+      "marker": "SMAARTEX_GITHUB_irina-galaeva_20261008-39da45",
+      "initiallyRunning": true,
+      "thread": {
+        "id": "9816a052-5e2f-4b0f-bea3-e871b54b7e38",
+        "codex_thread_id": "01a11a7a-aec4-7c32-a4d4-5ba6fa9a2adf"
+      },
+      "creationTurnId": "01a11a7a-b278-70e1-93d6-3403fa7f7056",
+      "creationCommandCount": 27,
+      "prUrl": "https://github.com/irina-galaeva/smaartex-code-acceptance-20261008-39da45/pull/1",
+      "prNumber": 1,
+      "commit": "0cf5b79dba0461452c9ba4f45e789f548c0edb70",
+      "defaultBranch": "main",
+      "private": true,
+      "remoteVerified": true,
+      "resumeTurnId": "01a11a7d-aa26-78c0-a88a-6e591ad52f12",
+      "persistenceVerified": true
+    }
+  ],
+  "realInferenceAttempted": true,
+  "finishedAt": "2026-10-08T07:50:18.017Z",
+  "testSessionsRevoked": true
+}

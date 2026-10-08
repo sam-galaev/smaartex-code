@@ -1,0 +1,35 @@
+{
+  "date": "2026-10-08T07:55:08.472558+00:00",
+  "mode": "live-not-fixture",
+  "archive": "/srv/smaartex-code/backups/20261008T075314Z.tar.gpg",
+  "sha256": "d3d0c6844c4762932d9f7980f1f3c8487fe9c7b52a9213a8edd6bcffc79132eb",
+  "authenticatedDecryption": true,
+  "isolatedDatabaseRestore": true,
+  "liveCredentialRestoreAttempted": false,
+  "scope": "Archive contents and live identities after backup restart verified; no rotating OAuth record or GitHub credential restored over live state. Isolated database restore completed via scripts/restore.sh --verify-only.",
+  "profiles": [
+    {
+      "profile": "github-one",
+      "gitHubCredentialsIncluded": true,
+      "credentialModePrivate": true,
+      "gitAuthorIncluded": true,
+      "projectIncluded": true,
+      "installedDependencyIncluded": true,
+      "codexHistoryIncluded": true,
+      "shellGitHubAfterBackup": true,
+      "agentGitHubAfterBackup": true
+    },
+    {
+      "profile": "github-two",
+      "gitHubCredentialsIncluded": true,
+      "credentialModePrivate": true,
+      "gitAuthorIncluded": true,
+      "projectIncluded": true,
+      "installedDependencyIncluded": true,
+      "codexHistoryIncluded": true,
+      "shellGitHubAfterBackup": true,
+      "agentGitHubAfterBackup": true
+    }
+  ],
+  "status": "PASS"
+}

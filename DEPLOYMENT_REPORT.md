@@ -2,7 +2,7 @@
 
 Дата проверки: **8 октября 2026, UTC**. Исходники: `/opt/smaartex-code`. Постоянные данные: `/srv/smaartex-code`.
 
-**Платформа развёрнута и работает через защищённый SSH-туннель. Полный Definition of Done ещё не достигнут:** реальный вход ChatGPT и задачи Codex уже проверены; реальная ротация OAuth и продолжение обеих сессий после неё прошли; удалённые GitHub push/PR требуют отдельной авторизации. Фактическая перезагрузка VPS проверена автоматически. Оставшиеся GitHub-проверки отмечены BLOCKED.
+**Платформа развёрнута, работает через защищённый SSH-туннель и прошла все 28 пунктов приёмки SPEC.md.** Проверены реальный вход ChatGPT, ротация OAuth, независимые Codex-сессии, фактическая перезагрузка VPS, два отдельных GitHub-аккаунта, создание приватных репозиториев и draft PR самим Codex, а также сохранение GitHub-авторизации после stop/start workspace. Эксплуатационные ограничения перечислены ниже; публичный домен и HTTPS отложены по указанию владельца.
 
 ## Адрес и первый вход
 
@@ -74,21 +74,21 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 - Два настоящих app-server проверены на root-owned read-only requirements, 29 выключенных запрещённых features, отсутствие MCP и отказ при project override. Новые AGENTS требуют явного review по digest.
 - Отдельный тест реального бинаря перехватил настоящий исходящий Responses payload: только локальные `exec_command`, `request_user_input`, `view_image`, `write_stdin`; unapproved AGENTS marker отсутствует. Capture endpoint намеренно возвращал отказ, **модель не вызывалась успешно**. Локальные threads разделены, после перезапуска процесса свой thread возобновляется, чужой resume отклоняется.
 - Shell не достигает broker, platform services, VPS gateway или прямого интернета; npm HTTPS работает через разрешённый egress proxy, произвольные домены отвергаются.
-- В двух репозиториях выполнены настоящие локальные commits под разными авторами. Реальные GitHub accounts ещё не подключены.
-- Создан реальный зашифрованный backup (последний перед reboot: `/srv/smaartex-code/backups/20261008T065008Z.tar.gpg`, включает исходники, данные и зависимости проектов). На предыдущем архиве выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
+- В двух приватных GitHub-репозиториях Codex создал тестовые Node-проекты, установил реальную зависимость npm, выполнил тесты, сделал commits под настроенными владельцем авторами, push и draft PR. Подключены `sam-galaev` и `irina-galaeva`; авторизация разделена по внутренним профилям.
+- Создан реальный зашифрованный backup `/srv/smaartex-code/backups/20261008T075314Z.tar.gpg`: исходники, данные, зависимости проектов и GitHub-авторизация обоих профилей. Проверены checksum, authenticated decryption и восстановление БД в отдельную временную БД. По содержимому архива подтверждены GitHub credentials с закрытыми правами, Git author, проекты, установленные зависимости и Codex history обоих профилей; после цикла backup/start все четыре контейнера сохранили нужные GitHub identities. Ранее также восстановлен project тестового workspace B: marker прочитан через авторизованный API, Git identity сохранилась. Актуальные rotating credentials при проверке архива не заменялись. Evidence: `tests/github-backup-evidence.json`.
 - 31 backend/quota/privacy/backup unit test, 2 теста настоящего Codex runtime и 6 файловых security-тестов пройдены. TypeScript/build checks выполнены; npm audit не сообщил известных vulnerabilities на момент проверки. Это проверка текущего dependency snapshot, а не обещание отсутствия будущих уязвимостей.
 
 Проверена совместимость первой пустой сессии Codex и её архивирование после process restart; реальная локальная история interrupted turn сохраняется (`tests/manager-thread-evidence.json`). Успешный model inference этим не заявляется.
 
 Отдельно пройдена регрессия ручной остановки: preview/WS reconnect не запускает остановленную среду; только явный Start снимает запрет; idle повторно проверяет активный процесс (`tests/preview-stop-evidence.json`).
 
-Тестовые среды A/B в финальном состоянии остановлены; оба runtime-слота свободны.
+Старые тестовые среды A/B остановлены. Созданные владельцем `GitHub One` и `Github Two` после приёмки оставлены запущенными; они занимают два runtime-слота. Для запуска третьей среды остановите одну из них.
 
-Ключевые машинные evidence: `tests/acceptance-evidence.json`, `runtime-evidence.json`, `browser-evidence.json`, `preview-evidence.json`, `privacy-evidence.json`, `backup-evidence.json`, `chatgpt-live-evidence.json`, `refresh-live-evidence.json`, `reboot-live-evidence.json`.
+Ключевые машинные evidence: `tests/acceptance-evidence.json`, `runtime-evidence.json`, `browser-evidence.json`, `preview-evidence.json`, `privacy-evidence.json`, `backup-evidence.json`, `chatgpt-live-evidence.json`, `refresh-live-evidence.json`, `reboot-live-evidence.json`, `github-live-evidence.json`, `github-backup-evidence.json`. Старые evidence сохраняют исторические BLOCKED на дату своего запуска; текущие результаты ротации и GitHub находятся в отдельных более поздних файлах.
 
 ## Приёмочная матрица SPEC.md
 
-PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **25 PASS, 3 BLOCKED, 0 FAIL**. Все три незавершённые строки зависят от реальной GitHub-авторизации, включая сохранение этих credentials после stop/start.
+PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **28 PASS, 0 BLOCKED, 0 FAIL**. Последние GitHub-проверки завершены 8 октября в 07:50 UTC после подключения владельцем двух аккаунтов и явного разрешения создания тестовых репозиториев, веток и PR.
 
 | ID | Статус | Фактическое доказательство / ограничение |
 |---|---|---|
@@ -111,9 +111,9 @@ PASS означает выполненную проверку в указанн�
 | ISO-04 | PASS | Подмена workspace UUID в REST и terminal WebSocket отвергнута до manager access. |
 | ISO-05 | PASS | `..`, absolute paths и symlink к Git config отвергнуты; файловый API использует directory FDs/O_NOFOLLOW и atomic save. |
 | ISO-06 | PASS | Docker socket и host privileges отсутствуют во всех пользовательских контейнерах. |
-| GIT-01 | **BLOCKED** | Два реальных GitHub login не выполнены. Разделение local Git authors/config/mounts и commits проверено. |
-| GIT-02 | **BLOCKED** | Локальные commits выполнены; push/PR под реальными GitHub accounts требуют их подключения и целевых репозиториев. |
-| PERSIST-01 | **BLOCKED** | Stop/start сохраняет проекты, зависимости, независимые Git настройки и Codex sessions; реальные turns после рестартов прошли. Сохранение настоящей GitHub-авторизации ещё не проверено, так как аккаунты не подключены. |
+| GIT-01 | PASS | `github-one` → `sam-galaev`, `github-two` → `irina-galaeva`: реальные gh auth status, API identity, Git author и отдельные mounts проверены в Shell и Agent. Доступ к чужому workspace запрещён; чужой новый private repo возвращает HTTP 404. |
+| GIT-02 | PASS | Каждый настоящий Codex создал свой private repo, выполнил npm test, commit, push ветки и draft PR. Независимо проверены владельцы repo, авторы PR/commits и совпадение remote SHA. Evidence: `tests/github-live-evidence.json`. |
+| PERSIST-01 | PASS | После stop/start обеих сред сохранены реальные GitHub credentials и авторы Git, проект, установленная npm dependency и прежний Codex thread. В обеих прежних сессиях успешно выполнены новые команды и tests без повторной авторизации. |
 | PERSIST-02 | PASS | Реальное изменение kernel boot ID, автоматический запуск сервисов, сохранность данных и успешный resume/Node execution двух прежних сессий после reboot. Evidence: `tests/reboot-live-evidence.json`. |
 | PREVIEW-01 | PASS | Реальный Vite 8.3.3 на :3000: Chromium выполнил JS через приватный preview; изменение исходного модуля через файловый API доставлено настоящим Vite WebSocket HMR. Текст обновился без навигации/перезагрузки, window-маркер сохранён. Evidence: `tests/vite-preview-evidence.json`. |
 | PREVIEW-02 | PASS | Анонимный доступ/чужой grant/Origin отвергаются, origins разделены, main cookie недоступен проекту. |
@@ -121,7 +121,18 @@ PASS означает выполненную проверку в указанн�
 | OPS-02 | PASS | Настоящие encrypted backup, isolated DB restore и восстановление project B с marker/API/Git identity пройдены. |
 | OPS-03 | PASS | Сервисы БД/Docker/broker не публикуются в интернет; app/preview/callback bound только к loopback, публичный порт только SSH. |
 
-Codex реально создал и запустил код, сделал local commits и продолжил работу после restart. Браузерный live-тест подтвердил streaming, автоматическое обновление дерева файлов и историю после reload. После реальной ротации оба прежних thread также успешно выполнили новые команды. Удалённый GitHub PR остаётся BLOCKED до отдельного GitHub login и выбора разрешённого репозитория.
+Codex реально создал и запустил код, сделал commits, push и draft PR и продолжил работу после restart. Браузерный live-тест подтвердил streaming, автоматическое обновление дерева файлов и историю после reload. После реальной ротации оба прежних thread также успешно выполнили новые команды.
+
+## Реальные GitHub-репозитории и PR
+
+| Внутренний профиль / workspace | Аккаунт | Приватный тестовый репозиторий | Draft PR |
+|---|---|---|---|
+| `github-one` / `GitHub One` | `sam-galaev` | [Репозиторий](https://github.com/sam-galaev/smaartex-code-acceptance-20261008-39da45) | [PR #1](https://github.com/sam-galaev/smaartex-code-acceptance-20261008-39da45/pull/1) |
+| `github-two` / `Github Two` | `irina-galaeva` | [Репозиторий](https://github.com/irina-galaeva/smaartex-code-acceptance-20261008-39da45) | [PR #1](https://github.com/irina-galaeva/smaartex-code-acceptance-20261008-39da45/pull/1) |
+
+В обоих проектах ветка — `acceptance/codex-smoke`, каталог — `/workspace/smaartex-code-acceptance-20261008-39da45`. Настроенные владельцем имена и email авторов сохранены. В каждой сессии Codex доступны создание файлов, настоящий npm install/test, commit/push/PR и последующее продолжение после перезапуска. У второго агента первоначальный npm test обнаружил ошибку; агент исправил её и успешно повторил тест до commit/push. Это отражено в локальной истории, окончательные проверки прошли.
+
+В репозитории только шесть файлов тестового проекта; зависимости `node_modules`, credentials и workflows не публиковались. PR оставлены черновиками без merge. Сценарий использовал отдельные временные веб-сессии для двух профилей, чтобы проверить реальные REST/WS без сброса паролей; они отозваны после проверки. Секреты и сырые ответы модели в evidence не записаны. Это не повторная проверка входа с паролем.
 
 ## Хранение данных и защита
 
@@ -166,7 +177,7 @@ systemctl restart smaartex
 
 Отдельная одноразовая проверка `smaartex-reboot-acceptance.service`, подготовленная перед фактической перезагрузкой 8 октября, зафиксировала `rebootObserved:true`, восстановление сервисов/данных и новые реальные turns в обеих сохранённых сессиях. Она завершилась успешно в 06:57 UTC и вернула тестовые среды в остановленное состояние. Её marker израсходован: будущая обычная перезагрузка не будет запускать модель. Результат: `tests/reboot-live-evidence.json`. Для намеренного повторения полного теста используйте `scripts/verify-reboot-acceptance.sh --prepare` перед reboot; эта команда сама сервер не перезагружает.
 
-Оставшиеся действия владельца: подключить нужные GitHub accounts и разрешённые репозитории; выполнить remote GitHub tests; сохранить external backups/key. Публичный домен/TLS добавляются отдельно, не препятствуя безопасной работе через SSH.
+Рекомендуемое эксплуатационное действие владельца: сохранить encrypted backups и backup key отдельно вне VPS. Публичный домен/TLS добавляются позже по запросу, не препятствуя безопасной работе через SSH. Незавершённых пунктов приёмочной матрицы нет.
 
 ## Официальные источники и дополнительные документы
 
