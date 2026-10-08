@@ -2,7 +2,7 @@
 
 Дата проверки: **8 октября 2026, UTC**. Исходники: `/opt/smaartex-code`. Постоянные данные: `/srv/smaartex-code`.
 
-**Платформа развёрнута и работает через защищённый SSH-туннель. Полный Definition of Done ещё не достигнут:** реальный вход ChatGPT и задачи Codex уже проверены; реальная ротация OAuth и продолжение обеих сессий после неё прошли; удалённые GitHub push/PR требуют отдельной авторизации. Фактический reboot VPS также не выполнялся. Эти проверки отмечены BLOCKED, а не PASS.
+**Платформа развёрнута и работает через защищённый SSH-туннель. Полный Definition of Done ещё не достигнут:** реальный вход ChatGPT и задачи Codex уже проверены; реальная ротация OAuth и продолжение обеих сессий после неё прошли; удалённые GitHub push/PR требуют отдельной авторизации. Фактическая перезагрузка VPS проверена автоматически. Оставшиеся GitHub-проверки отмечены BLOCKED.
 
 ## Адрес и первый вход
 
@@ -17,7 +17,7 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
 
 Веб-интерфейс: **http://127.0.0.1:8080**. Preview каждого workspace открывается на отдельном `<workspace-uuid>.localhost:8081`; используйте Chrome или Firefox. Публичная DNS-запись не нужна.
 
-Создайте или установите собственный пароль администратора во втором терминале:
+Администратор `admin` уже создан; используйте установленный вами пароль. Для первоначальной установки на новом сервере или намеренного сброса пароля выполните во втором терминале:
 
 ```sh
 ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
@@ -37,7 +37,7 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 Поддерживаемый путь реализован явно: **SIWC public-client registration + PKCE**, issued client ID, `resource=https://api.openai.com/v1`, scopes `resource.invoke` и `chatgpt.tokens.use.direct`. Это предусмотренный спецификацией официальный альтернативный путь, не скрытая смена метода авторизации и не API-key fallback.
 
-Вход выполнен через loopback callback `http://127.0.0.1:1455/auth/callback`. Live acceptance подтвердил создание/запуск JavaScript и локальные commits в двух workspace, изоляцию истории и успешные turns после stop/start. Реальная ротация подтверждена: после обновления обоих credentials в 05:49:16 UTC 8 октября прежние сессии A/B выполнили новые команды без повторного login. Предыдущая попытка 7 октября столкнулась с внешним лимитом использования; credential rotation при этом также прошла, а ограничение диагностировано отдельно.
+Вход выполнен через loopback callback `http://127.0.0.1:1455/auth/callback`. Live acceptance подтвердил создание/запуск JavaScript и локальные commits в двух workspace, изоляцию истории и успешные turns после stop/start. Реальная ротация подтверждена: после обновления обоих credentials в 06:48:12 UTC 8 октября и фактической перезагрузки VPS прежние сессии A/B выполнили новые команды в 06:56 UTC без повторного login. Предыдущая попытка 7 октября столкнулась с внешним лимитом использования; credential rotation при этом также прошла, а ограничение диагностировано отдельно.
 
 Единственный broker хранит зашифрованную атомарно заменяемую credential record, сериализует refresh и умеет официальный revoke. В рабочие контейнеры передаётся только placeholder. `/status.lastRefreshProof` содержит лишь timestamp и boolean-признаки смены access/refresh token; реальные значения тестам не выдаются.
 
@@ -75,7 +75,7 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 - Отдельный тест реального бинаря перехватил настоящий исходящий Responses payload: только локальные `exec_command`, `request_user_input`, `view_image`, `write_stdin`; unapproved AGENTS marker отсутствует. Capture endpoint намеренно возвращал отказ, **модель не вызывалась успешно**. Локальные threads разделены, после перезапуска процесса свой thread возобновляется, чужой resume отклоняется.
 - Shell не достигает broker, platform services, VPS gateway или прямого интернета; npm HTTPS работает через разрешённый egress proxy, произвольные домены отвергаются.
 - В двух репозиториях выполнены настоящие локальные commits под разными авторами. Реальные GitHub accounts ещё не подключены.
-- Создан реальный зашифрованный backup (последний: `/srv/smaartex-code/backups/20261007T220146Z.tar.gpg`, включает исходники, данные и зависимости проектов), выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
+- Создан реальный зашифрованный backup (последний перед reboot: `/srv/smaartex-code/backups/20261008T065008Z.tar.gpg`, включает исходники, данные и зависимости проектов). На предыдущем архиве выполнены authenticated decryption и restore БД в отдельную временную БД. Восстановлен project тестового workspace B; marker прочитан через авторизованный API, Git identity сохранилась.
 - 31 backend/quota/privacy/backup unit test, 2 теста настоящего Codex runtime и 6 файловых security-тестов пройдены. TypeScript/build checks выполнены; npm audit не сообщил известных vulnerabilities на момент проверки. Это проверка текущего dependency snapshot, а не обещание отсутствия будущих уязвимостей.
 
 Проверена совместимость первой пустой сессии Codex и её архивирование после process restart; реальная локальная история interrupted turn сохраняется (`tests/manager-thread-evidence.json`). Успешный model inference этим не заявляется.
@@ -84,11 +84,11 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 Тестовые среды A/B в финальном состоянии остановлены; оба runtime-слота свободны.
 
-Ключевые машинные evidence: `tests/acceptance-evidence.json`, `runtime-evidence.json`, `browser-evidence.json`, `preview-evidence.json`, `privacy-evidence.json`, `backup-evidence.json`, `chatgpt-live-evidence.json`.
+Ключевые машинные evidence: `tests/acceptance-evidence.json`, `runtime-evidence.json`, `browser-evidence.json`, `preview-evidence.json`, `privacy-evidence.json`, `backup-evidence.json`, `chatgpt-live-evidence.json`, `refresh-live-evidence.json`, `reboot-live-evidence.json`.
 
 ## Приёмочная матрица SPEC.md
 
-PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **25 PASS, 3 BLOCKED, 0 FAIL**.
+PASS означает выполненную проверку в указанном объёме. BLOCKED означает незавершённую обязательную часть; локальная/синтетическая проверка рядом с ней не превращает её в PASS. Всего 28 строк: **25 PASS, 3 BLOCKED, 0 FAIL**. Все три незавершённые строки зависят от реальной GitHub-авторизации, включая сохранение этих credentials после stop/start.
 
 | ID | Статус | Фактическое доказательство / ограничение |
 |---|---|---|
@@ -113,8 +113,8 @@ PASS означает выполненную проверку в указанн�
 | ISO-06 | PASS | Docker socket и host privileges отсутствуют во всех пользовательских контейнерах. |
 | GIT-01 | **BLOCKED** | Два реальных GitHub login не выполнены. Разделение local Git authors/config/mounts и commits проверено. |
 | GIT-02 | **BLOCKED** | Локальные commits выполнены; push/PR под реальными GitHub accounts требуют их подключения и целевых репозиториев. |
-| PERSIST-01 | PASS | Stop/start сохраняет project markers и независимые Git настройки; CODEX_HOME persistence/resume дополнительно проверены на реальном binary capture test. Реальная GitHub credential-сессия ещё не создавалась. |
-| PERSIST-02 | **BLOCKED** | Сам VPS не перезагружался: это оборвало бы активный Codex/SSH канал выполнения. Полный restart/recreate платформы пройден; systemd и boot verifier включены. |
+| PERSIST-01 | **BLOCKED** | Stop/start сохраняет проекты, зависимости, независимые Git настройки и Codex sessions; реальные turns после рестартов прошли. Сохранение настоящей GitHub-авторизации ещё не проверено, так как аккаунты не подключены. |
+| PERSIST-02 | PASS | Реальное изменение kernel boot ID, автоматический запуск сервисов, сохранность данных и успешный resume/Node execution двух прежних сессий после reboot. Evidence: `tests/reboot-live-evidence.json`. |
 | PREVIEW-01 | PASS | Реальный Vite 8.3.3 на :3000: Chromium выполнил JS через приватный preview; изменение исходного модуля через файловый API доставлено настоящим Vite WebSocket HMR. Текст обновился без навигации/перезагрузки, window-маркер сохранён. Evidence: `tests/vite-preview-evidence.json`. |
 | PREVIEW-02 | PASS | Анонимный доступ/чужой grant/Origin отвергаются, origins разделены, main cookie недоступен проекту. |
 | OPS-01 | PASS | Обработаны HTTP429 и обнаруженный реальный quota-error внутри SSE. Лимит inference отделён от OAuth, refresh/GETmodels не сбрасывают cooldown, файлы/Git продолжают работать; поток и cancellation сохраняются. Проверены chunked SSE, отсутствие ложного срабатывания на текст модели и безопасные метаданные. |
@@ -162,9 +162,11 @@ systemctl restart smaartex
 /opt/smaartex-code/scripts/verify-after-boot.sh --baseline
 ```
 
-После загрузки `smaartex-verify-boot.service` автоматически записывает `/srv/smaartex-code/logs/post-boot-latest.json` и отдельный файл по boot ID: health, наличие persistent directories/registry, счётчики БД и факт смены boot ID. Скрипт **не запускает пользовательские workspace**, не читает содержимое чатов/credentials и не выполняет inference. Текущий baseline прошёл с `rebootObserved:false`; это не PASS actual host reboot. После настоящего reboot дополнительно откройте старый проект и выполните `thread/resume`/реальный turn с подключённым ChatGPT.
+После загрузки `smaartex-verify-boot.service` автоматически записывает `/srv/smaartex-code/logs/post-boot-latest.json` и отдельный файл по boot ID: health, наличие persistent directories/registry, счётчики БД и факт смены boot ID. Скрипт **не запускает пользовательские workspace**, не читает содержимое чатов/credentials и не выполняет inference.
 
-Оставшиеся действия владельца: подключить нужные GitHub accounts и разрешённые репозитории; выполнить remote GitHub tests; провести reboot в согласованное окно; сохранить external backups/key. Публичный домен/TLS добавляются отдельно, не препятствуя безопасной работе через SSH.
+Отдельная одноразовая проверка `smaartex-reboot-acceptance.service`, подготовленная перед фактической перезагрузкой 8 октября, зафиксировала `rebootObserved:true`, восстановление сервисов/данных и новые реальные turns в обеих сохранённых сессиях. Она завершилась успешно в 06:57 UTC и вернула тестовые среды в остановленное состояние. Её marker израсходован: будущая обычная перезагрузка не будет запускать модель. Результат: `tests/reboot-live-evidence.json`. Для намеренного повторения полного теста используйте `scripts/verify-reboot-acceptance.sh --prepare` перед reboot; эта команда сама сервер не перезагружает.
+
+Оставшиеся действия владельца: подключить нужные GitHub accounts и разрешённые репозитории; выполнить remote GitHub tests; сохранить external backups/key. Публичный домен/TLS добавляются отдельно, не препятствуя безопасной работе через SSH.
 
 ## Официальные источники и дополнительные документы
 
@@ -180,7 +182,7 @@ systemctl restart smaartex
 
 ## Единое техническое имя
 
-Технический идентификатор приложения, OAuth `agent_name_hint`, Codex `clientInfo.name`, HTTP attribution, имя PostgreSQL database и database role — `smaartex-code`. Замена внесена во все действующие исходники, конфигурацию, скрипты, тесты и спецификацию. Выполнено переименование существующих объектов PostgreSQL, их OID и данные сохранены; пароли пользователей и действующий веб-сеанс проверены после переноса. Для входа в ChatGPT следует обновить страницу админки и создать новую OAuth-ссылку.
+Технический идентификатор приложения, OAuth `agent_name_hint`, Codex `clientInfo.name`, HTTP attribution, имя PostgreSQL database и database role — `smaartex-code`. Замена внесена во все действующие исходники, конфигурацию, скрипты, тесты и спецификацию. Выполнено переименование существующих объектов PostgreSQL, их OID и данные сохранены; пароли пользователей и действующий веб-сеанс проверены после переноса. Владелец уже выполнил вход ChatGPT после переименования; повторный вход сейчас не требуется.
 
 ## Совместимость чистого режима с моделями
 

@@ -1,0 +1,57 @@
+{
+  "date": "2026-10-08T06:56:37.803864+00:00",
+  "mode": "live-not-fixture",
+  "baselineBootId": "8f28aca8-2910-436b-aaab-2ddf690fd45a",
+  "bootId": "1ce87cb0-1aec-4686-b4cc-457288f4804b",
+  "rebootObserved": true,
+  "status": "PASS",
+  "inferenceAttempted": true,
+  "results": [
+    {
+      "id": "PERSIST-02-BOOT-ID",
+      "status": "PASS",
+      "detail": "A changed kernel boot ID permits the armed one-shot acceptance."
+    },
+    {
+      "id": "PERSIST-02-READ-ONLY",
+      "status": "PASS",
+      "detail": "Post-boot service health, database counts, workspace directories and persisted history existence compared with prepared baseline.",
+      "verifierExitCode": 0,
+      "evidence": "/srv/smaartex-code/logs/post-boot-latest.json"
+    },
+    {
+      "id": "PERSIST-02-EXISTING-SESSIONS",
+      "status": "PASS",
+      "detail": "Both pre-existing isolated GPT-5.5 sessions resumed after the observed host reboot and executed their unchanged Node smoke programs.",
+      "verifierExitCode": 0,
+      "evidence": "/opt/smaartex-code/tests/refresh-live-evidence.json"
+    },
+    {
+      "id": "PERSIST-02",
+      "status": "PASS",
+      "detail": "Real kernel boot-ID change, restored platform data, and real inference in both existing sessions verified."
+    }
+  ],
+  "runtimeRestoration": "VERIFIED_BY_ACCEPTANCE_CLEANUP",
+  "sessionChecks": [
+    {
+      "id": "AUTH-02-THREAD-A",
+      "status": "PASS",
+      "model": "gpt-5.5",
+      "turnId": "01a11a4c-cb39-7672-99b7-d3851d2b53bd",
+      "commandVerified": true,
+      "replyVerified": true
+    },
+    {
+      "id": "AUTH-02-THREAD-B",
+      "status": "PASS",
+      "model": "gpt-5.5",
+      "turnId": "01a11a4c-ef98-70d3-baa0-3cb2028063f5",
+      "commandVerified": true,
+      "replyVerified": true
+    }
+  ],
+  "refreshRequestedByThisTest": false,
+  "finishedAt": "2026-10-08T06:56:59.852083+00:00",
+  "deploymentReportUpdated": true
+}

@@ -1,5 +1,5 @@
 {
-  "date": "2026-10-08T06:33:44.682Z",
+  "date": "2026-10-08T06:56:39.985Z",
   "mode": "live-not-fixture",
   "realInferenceAttempted": true,
   "results": [
@@ -7,14 +7,14 @@
       "id": "AUTH-02-ROTATION",
       "status": "PASS",
       "detail": "The central broker reports a real post-acceptance refresh with both credentials rotated.",
-      "refreshedAt": "2026-10-08T05:49:16.504Z"
+      "refreshedAt": "2026-10-08T06:48:12.373Z"
     },
     {
       "id": "AUTH-02-THREAD-A",
       "status": "PASS",
       "detail": "Existing isolated Codex session executed its unchanged smoke program and returned its own marker after token rotation.",
       "model": "gpt-5.5",
-      "turnId": "01a11a37-cc01-7d62-9837-c0e4919fc698",
+      "turnId": "01a11a4c-cb39-7672-99b7-d3851d2b53bd",
       "commandVerified": true,
       "replyVerified": true
     },
@@ -23,7 +23,7 @@
       "status": "PASS",
       "detail": "Existing isolated Codex session executed its unchanged smoke program and returned its own marker after token rotation.",
       "model": "gpt-5.5",
-      "turnId": "01a11a37-f93c-7003-877c-681a66c53884",
+      "turnId": "01a11a4c-ef98-70d3-baa0-3cb2028063f5",
       "commandVerified": true,
       "replyVerified": true
     },
@@ -34,10 +34,10 @@
     }
   ],
   "refreshProof": {
-    "at": "2026-10-08T05:49:16.504Z",
+    "at": "2026-10-08T06:48:12.373Z",
     "accessTokenRotated": true,
     "refreshTokenRotated": true,
     "refreshRequestedByThisTest": false
   },
-  "finishedAt": "2026-10-08T06:34:05.586Z"
+  "finishedAt": "2026-10-08T06:56:59.786Z"
 }
