@@ -13,7 +13,7 @@
 - `/srv/smaartex-code/workspaces/<id>/project`: проект и установленные в него зависимости.
 - `shell-home`, `agent-home`, `codex-home`: отдельные постоянные HOME и Codex state.
 - `/srv/smaartex-code/users/<id>/git`: Git config, `gh/`, `ssh/` конкретного внутреннего профиля.
-- `/srv/smaartex-code/manager/registry.json`: сопоставление UUID, владельцев, сетевых слотов, Codex threads, сохранённых планов и режима доступа агента.
+- `/srv/smaartex-code/manager/registry.json`: сопоставление UUID, владельцев, сетевых слотов, Codex threads, сохранённых планов, измерений контекста и режима доступа агента.
 - `/srv/smaartex-code/manager/preview/<id>.json`: команда запуска и выбранный Shell/Agent.
 - `<shell-home|agent-home>/.local/state/smaartex-preview`: состояние управляемого процесса и ограниченный журнал; сам процесс после остановки не возобновляется автоматически.
 - `/srv/smaartex-code/secrets/openai/oauth-record`: шифрованная центральная OAuth запись. Не копировать в workspace.
@@ -43,6 +43,16 @@ Preview слушает только порт 3000 внутри выбранно�
 При каждом старте/turn проверяются реальная версия, effective config, enforced requirements и MCP registry. Broker проверяет разрешённые локальные tools и структуру каждого исходящего Responses запроса, затем подставляет единственный текущий OAuth access token. Неподдерживаемый инструмент блокирует запрос. Личная память, Apps, плагины, MCP, hooks и browser/computer tools отключены. Code Mode, локальные субагенты и веб-поиск разрешены; набор проверяется runtime-аудитом и broker.
 
 Disconnect удаляет центральную запись и использует официальный revoke при доступности; файлы, Git и локальная история сохраняются. Терминальный `invalid_grant` требует повторного входа. Plan/rate-limit ошибки отображаются без удаления данных. Все профили расходуют одну квоту владельца.
+
+## Измерения контекста сессий
+
+Обновление от 9 октября 2026 развёрнуто в сервисах `workspace-manager` и `web`. Размер окна и использованные токены поступают из `thread/tokenUsage/updated`; bridge передаёт нормализованное `runtime/contextUsageUpdated` и включает `contextUsage` в `thread/read` и `runtime/connected`. Измерения хранятся в необязательном `threadContextUsage` существующего `manager/registry.json`, по native thread ID. Миграция БД и смена Codex не требуются. Старые сессии получают показатель после следующего события Codex.
+
+Процент равен `last.totalTokens / modelContextWindow × 100`; накопительный `total` не используется. Сервер сохраняет номер ревизии, а браузер отклоняет устаревшие snapshots/replay. При архивировании или замене пустого native thread измерение удаляется. События субагентов не меняют показатель основной сессии. При разрыве соединения UI показывает последнее измерение; будущий запрос и черновик не оцениваются.
+
+Резервная копия выпуска: `/srv/smaartex-code/backups/20261009T125602Z.tar.gpg`, контрольная сумма проверена. Прежние образы: `smaartex-platform:pre-context-window-20261009T125602Z` и `smaartex-web:pre-context-window-20261009T125602Z`. Состав выпуска, image IDs и путь изолированного build context сохранены в `/srv/smaartex-code/backups/context-window-20261009T125602Z/release.json`.
+
+Порядок проверки и отката двух сервисов: [docs/context-usage.md](docs/context-usage.md). При следующем точечном обновлении сохраните текущие image IDs/rollback tags, убедитесь в отсутствии активных задач и выполните backup до пересоздания сервисов.
 
 ## Журналы и мониторинг
 

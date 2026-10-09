@@ -12,6 +12,7 @@ import {conversationMode,modeSettings,type SavedPlan} from '../../../packages/sh
 import {registerWorkflowRoutes,isWorkflowBusy} from './workflow.ts';
 import {SessionLock} from './session-lock.ts';
 import { cleanModelCatalog, requireVerifiedThreadModel, selectCleanModel, selectEffort, type CatalogModel } from '../../../packages/shared/clean-models.ts';
+import type {ContextUsage} from '../../../packages/shared/context-usage.ts';
 
 const root=process.env.DATA_ROOT||'/srv/smaartex-code';
 const policyRoot=process.env.HOST_POLICY_ROOT||'/opt/smaartex-code/docker/workspace/policy';
@@ -24,7 +25,7 @@ const docker=new Docker({socketPath:'/var/run/docker.sock'});
 const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
 const app=Fastify({logger:false,bodyLimit:3*1024*1024});
 await app.register(websocket,{options:{maxPayload:1024*1024}});
-type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState};
+type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},threadContextUsage?:{[threadId:string]:ContextUsage},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState};
 const registryFile=path.join(root,'manager','registry.json');
 await fs.mkdir(path.dirname(registryFile),{recursive:true,mode:0o700});
 let registry:Record[]=[];
@@ -145,7 +146,7 @@ async function readyAgent(r:Record){
   if(initializing.has(r.id))return initializing.get(r.id)!;
   const version=await command(r,['codex','--version'],undefined,'agent');const actual=version.stdout.trim().match(/^codex-cli (\d+\.\d+\.\d+)$/)?.[1];if(version.code!==0||!actual||(r.codexVersion&&r.codexVersion!==actual))fail('Unexpected Codex runtime version',409);r.codexVersion=actual;
   if(agents.get(r.id)?.ready)return agents.get(r.id)!;if(initializing.has(r.id))return initializing.get(r.id)!;
-  const operation=(async()=>{const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans);bridge.version=actual;bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));agents.set(r.id,bridge);try{await bridge.start(p.files.length>0);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
+  const operation=(async()=>{const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans,{saved:r.threadContextUsage,onUpdate:async(id,usage)=>{r.threadContextUsage??={};if(usage)r.threadContextUsage[id]=usage;else delete r.threadContextUsage[id];await persist();}});bridge.version=actual;bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));agents.set(r.id,bridge);try{await bridge.start(p.files.length>0);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
 }
 async function availableCleanModels(bridge:CodexBridge){
   const models:CatalogModel[]=[],seen=new Set<string>();let cursor:string|undefined;
@@ -279,7 +280,7 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params
   let result;try{result=await bridge.call(method,params);}catch(e:any){
     if(method==='turn/start')bridge.busy=false;
     if(/no rollout found|rollout.*not found|thread not loaded:|thread not found:|thread [0-9a-f-]{36} not found/i.test(e.message||'')){
-      if(method==='thread/archive'){r.threads=r.threads.filter(id=>id!==input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];if(r.freshThreads)delete r.freshThreads[input.threadId];bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
+      if(method==='thread/archive'){await bridge.forgetContextUsage(input.threadId);r.threads=r.threads.filter(id=>id!==input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];if(r.freshThreads)delete r.freshThreads[input.threadId];bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
       if(method==='thread/read'||method==='thread/resume')fail('This empty thread has no saved history after runtime restart; create a new session',409);
     }
     if(method==='turn/start'&&conversationMode(input.mode)!=='execute'&&/sandbox|permission|read.?only|collaboration/i.test(e.message||''))fail('Не удалось применить режим только для чтения. Ход не запущен.',409);

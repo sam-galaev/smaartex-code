@@ -7,9 +7,11 @@ import remarkGfm from "remark-gfm";
 import { api, post, errorText, socketUrl, Thread } from "@/lib/api";
 import { ChatMode, ChatMessage, PlanStep, itemText, messageFromItem, threadHistory, upsertMessage, mergeHistory, eventBelongsToThread, proposedPlan, mentionAt } from "@/lib/chat-state";
 import { Modal, ErrorBanner, Busy } from "./ui";
+import ContextUsageIndicator from "./context-usage";
+import { latestContextUsage, type ContextUsage } from "../../../packages/shared/context-usage";
 
 type ChatThread = Thread & { mode?: ChatMode; draft?: string; last_plan?: string | null; plan?: PlanStep[]; activeTurn?: string | null; pendingQuestions?: any[] };
-type Snapshot = { last_plan?: string | null; plan?: PlanStep[]; plan_explanation?: string | null; activeTurn?: string | null; pendingQuestions?: any[] };
+type Snapshot = { last_plan?: string | null; plan?: PlanStep[]; plan_explanation?: string | null; activeTurn?: string | null; pendingQuestions?: any[]; contextUsage?: ContextUsage | null };
 type Props = {
   id: string;
   running: boolean;
@@ -54,6 +56,8 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   const workspaceBusyRef = useRef(false);
   const [activeThreads, setActiveThreads] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const contextCache = useRef<Record<string, ContextUsage | null>>({});
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [renaming, setRenaming] = useState<ChatThread | null>(null);
@@ -127,7 +131,17 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       return (result.threads || []) as ChatThread[];
     } catch (e) { setError(errorText(e)); return []; }
   }, [base]);
+  const updateContextUsage = useCallback((threadId: string, incoming: unknown) => {
+    const usage = latestContextUsage(contextCache.current[threadId], incoming);
+    contextCache.current[threadId] = usage;
+    const current = selectedRef.current;
+    if (current && (current.codex_thread_id || current.id) === threadId) setContextUsage(usage);
+    return usage;
+  }, []);
   const hydrateSnapshot = useCallback((data: Snapshot) => {
+    const current = selectedRef.current;
+    if (current) updateContextUsage(current.codex_thread_id || current.id, data.contextUsage);
+    else setContextUsage(null);
     setSteps(data.plan || []);
     setPlanExplanation(data.plan_explanation || "");
     setLastPlan(data.last_plan || "");
@@ -137,7 +151,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     setQuestion(pending);
     setAnswers(pending ? answerCache.current[pending.requestId] || {} : {});
     setCustomAnswers({});
-  }, []);
+  }, [updateContextUsage]);
   const read = useCallback(async (thread: ChatThread) => {
     const generation = ++readGeneration.current;
     const currentRevision = revision.current;
@@ -149,12 +163,14 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       setSelected(selectedRef.current);
       setThreads((old) => old.map((item) => item.id === thread.id ? { ...item, codex_thread_id: data.codex_thread_id } : item));
     }
+    const nativeId = selectedRef.current.codex_thread_id || thread.id;
+    const usage = updateContextUsage(nativeId, data.contextUsage);
     const history = threadHistory(data.thread || data);
     if (revision.current === currentRevision) {
       setMessages(history);
       const active = (data.turns || []).find((t: any) => t.status === "inProgress");
-      const snapshot = { ...data, activeTurn: data.activeTurn || active?.id || null };
-      snapshots.current[thread.codex_thread_id || thread.id] = snapshot;
+      const snapshot = { ...data, contextUsage: usage, activeTurn: data.activeTurn || active?.id || null };
+      snapshots.current[nativeId] = snapshot;
       hydrateSnapshot(snapshot);
       if (!data.last_plan) {
         const planMessage = [...history].reverse().find((m) => m.role === "assistant" && proposedPlan(m.text));
@@ -171,7 +187,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       modeCache.current[thread.id] = data.mode || "execute";
       setMode(data.mode || "execute");
     }
-  }, [base, hydrateSnapshot]);
+  }, [base, hydrateSnapshot, updateContextUsage]);
 
   async function choose(thread: ChatThread) {
     const oldId = selectedRef.current?.id;
@@ -239,7 +255,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   useEffect(() => { setEffort(activeModel?.defaultReasoningEffort || ""); }, [model, activeModel?.defaultReasoningEffort]);
 
   useEffect(() => {
-    if (!running) return;
+    if (!running) { setConnected(false); return; }
     let disposed = false;
     let socket: WebSocket;
     let timer: ReturnType<typeof setTimeout>;
@@ -268,6 +284,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
           seq.current = sequence || 0;
           markBusy(!!p.busy);
           snapshots.current = p.threads || {};
+          for (const [threadId, snapshot] of Object.entries(snapshots.current)) snapshot.contextUsage = updateContextUsage(threadId, snapshot.contextUsage);
           setActiveThreads(Object.entries(snapshots.current).filter(([, state]) => state.activeTurn).map(([key]) => key));
           const current = selectedRef.current;
           if (current) {
@@ -279,6 +296,13 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
         }
         if (sequence && sequence <= seq.current) return;
         if (sequence) seq.current = sequence;
+        if (event.method === "runtime/contextUsageUpdated") {
+          if (typeof p.threadId === "string") {
+            const usage = updateContextUsage(p.threadId, p.contextUsage);
+            snapshots.current[p.threadId] = { ...snapshots.current[p.threadId], contextUsage: usage };
+          }
+          return;
+        }
         if (event.method === "runtime/activity") { markBusy(!!p.busy); return; }
         if (event.method === "turn/started") {
           markBusy(true);
@@ -330,8 +354,8 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       };
     }
     connect();
-    return () => { disposed = true; clearTimeout(timer); socket?.close(); };
-  }, [id, running, read, list, refreshModels, hydrateSnapshot, markBusy]);
+    return () => { disposed = true; clearTimeout(timer); socket?.close(); setConnected(false); };
+  }, [id, running, read, list, refreshModels, hydrateSnapshot, markBusy, updateContextUsage]);
   useEffect(() => { bottom.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [messages, turn]);
   useEffect(() => {
     if (!reviewMessage || consumedReviews.current.has(reviewMessage.id)) return;
@@ -359,6 +383,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     const thread: ChatThread = { ...response.thread, mode: nextMode };
     setThreads((old) => [thread, ...old]);
     selectedRef.current = thread; setSelected(thread);
+    setContextUsage(contextCache.current[thread.codex_thread_id || thread.id] || null);
     callbacks.current.onThreadChange?.(thread.id);
     drafts.current[thread.id] = text;
     modeCache.current[thread.id] = nextMode;
@@ -395,6 +420,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
         if (selectedRef.current?.id === thread.id) {
           selectedRef.current = { ...selectedRef.current, codex_thread_id: response.codex_thread_id };
           setSelected(selectedRef.current);
+          setContextUsage(contextCache.current[response.codex_thread_id] || null);
           void read(selectedRef.current).catch(() => {});
         }
       }
@@ -439,6 +465,8 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     try {
       if (draftTimers.current[thread.id]) await saveDraft(thread.id);
       await api(`${base}/codex/threads/${thread.id}`, { method: "DELETE" });
+      delete contextCache.current[thread.codex_thread_id || thread.id];
+      delete snapshots.current[thread.codex_thread_id || thread.id];
       if (selectedRef.current?.id === thread.id) newSession();
       await list();
     } catch (e) { setError(errorText(e)); }
@@ -553,6 +581,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       <textarea ref={textarea} aria-label="Задача для Codex" value={prompt} onChange={(e) => { updatePrompt(e.target.value); setMention(mentionAt(e.target.value, e.target.selectionStart)); }} onClick={(e) => setMention(mentionAt(e.currentTarget.value, e.currentTarget.selectionStart))} placeholder={running ? "Опишите задачу, @ — добавить файл…" : "Запустите рабочую среду"} disabled={!running || loading || busy} onKeyDown={(e) => { if (e.key === "Escape") setMention(null); if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (mention && mentionEntries.length) pickMention(mentionEntries[0]); else void send(); } }} />
       <div className="composer-bottom"><select title="Модель" aria-label="Модель Codex" value={model} onChange={(e) => setModel(e.target.value)} disabled={busy || models.length === 0}>{unavailable && <option value={model}>{model} — недоступна, выберите замену</option>}{models.length === 0 ? <option value="">Модель: авто</option> : models.map((m) => <option key={m.id || m.model} value={m.model || m.id}>{m.displayName || m.display_name || m.id || m.model}</option>)}</select>
         {efforts.length > 0 && <select aria-label="Уровень рассуждения" value={effort} onChange={(e) => setEffort(e.target.value)} disabled={busy}>{efforts.map((e: any) => <option key={e.reasoningEffort} value={e.reasoningEffort}>{e.reasoningEffort}</option>)}</select>}
+        {selected && <ContextUsageIndicator key={selected.codex_thread_id || selected.id} usage={contextUsage} connected={connected} />}
         {turn ? <button aria-label="Остановить Codex" className="send-button stop" onClick={() => void interrupt()}><Square size={14} /></button> : <button aria-label="Отправить задачу" className="send-button" disabled={disabledSend} onClick={() => void send()}>{busy ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}</button>}
       </div>
     </div>

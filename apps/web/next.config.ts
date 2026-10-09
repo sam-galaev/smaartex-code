@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { resolve } from "node:path";
 const config: NextConfig = {
   webpack(config, { webpack }) {
     config.plugins.push(
@@ -10,6 +11,7 @@ const config: NextConfig = {
     return config;
   },
   output: "standalone",
+  outputFileTracingRoot: resolve(__dirname, "../.."),
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {

@@ -2,6 +2,7 @@
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || '/tmp/smaartex-browser-compat/node_modules/playwright/index.mjs');
 import assert from 'node:assert/strict';
 const origin = process.env.WORKBENCH_TEST_URL || 'http://localhost:3100';
+const previewOrigin = process.env.WORKBENCH_TEST_PREVIEW_URL || 'http://preview.smaartex.localhost:8081';
 const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
 const context = await browser.newContext({ viewport: { width: 1500, height: 980 } });
 const page = await context.newPage();
@@ -22,7 +23,7 @@ await page.routeWebSocket('**/ws/workspaces/**/codex', (ws) => {
   setTimeout(() => ws.send(JSON.stringify({ method: 'runtime/connected', sequence: 0, params: { busy: false, epoch: 'test', threads: {} } })), 30);
   ws.onClose(() => sockets.delete(ws));
 });
-await page.route('http://preview.smaartex.localhost:8081/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Preview ready</h1>' }));
+await page.route(`${previewOrigin}/**`, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Preview ready</h1>' }));
 await page.route('**/api/**', async (route) => {
   const request = route.request(), url = new URL(request.url()), path = url.pathname;
   const method = request.method(), body = request.postDataJSON();
@@ -61,7 +62,7 @@ await page.route('**/api/**', async (route) => {
   if (path === `${base}/preview`) { if (method === 'PUT') Object.assign(preview, body); return reply(preview); }
   if (path === `${base}/preview/start`) { preview = { ...preview, status: 'running', managed: true, log: 'Ready on :3000' }; return reply(preview); }
   if (path === `${base}/preview/stop`) { preview = { ...preview, status: 'stopped', managed: false }; return reply(preview); }
-  if (path === `${base}/preview-ticket`) return reply({ url: 'http://preview.smaartex.localhost:8081/?ticket=fixture' });
+  if (path === `${base}/preview-ticket`) return reply({ url: `${previewOrigin}/?ticket=fixture` });
   return reply({ error: `Unhandled fixture route ${method} ${path}` }, 404);
 });
 try {
@@ -78,6 +79,8 @@ try {
 
   await page.getByRole('button', { name: 'Добавить README.md в коммит', exact: true }).click();
   await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).waitFor({ state: 'visible' });
+  // Stage refresh is asynchronous; visibility alone does not mean it has finished.
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some((button) => button.textContent.trim() === 'Сохранить в Git' && !button.disabled));
   assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isEnabled(), true);
   await page.getByRole('button', { name: 'В коммите', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.diff-scope [aria-pressed="true"]')?.textContent === 'В коммите');

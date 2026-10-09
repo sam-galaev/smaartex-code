@@ -1,6 +1,6 @@
 # Pinned official Codex protocol
 
-`generated/` contains unmodified TypeScript types emitted by the deployed official `codex 0.161.0 app-server generate-ts`. The bridge consumes the initialization types and validates the actual per-container CODEX_HOME and Linux platform before accepting RPC calls.
+`generated/` contains unmodified TypeScript types emitted by the deployed official `codex 0.161.0 app-server generate-ts`. The bridge consumes the initialization and token-usage types and validates the actual per-container CODEX_HOME and Linux platform before accepting RPC calls.
 
 The remaining workspace RPC operations are a narrow server-selected allowlist verified against the same generated protocol and exercised by `tests/codex-runtime.test.mjs`, `tests/manager-thread-live.mjs`, and the real binary privacy tests. They are never a generic browser-facing RPC tunnel.
 
@@ -14,6 +14,12 @@ The bridge maps `item/tool/requestUserInput` into a session-scoped `runtime/requ
 
 `tests/workflow-modes.test.mjs`, `tests/workflow-routes.test.mjs`, `tests/chat-state.test.mjs` and `tests/workflow-runtime.test.mjs` cover the workflow contract, permissions and recovery. Existing generated files remain unchanged. The SIWC `workspace_agents`/web-search wire adaptation belongs to auth-broker, not this protocol package.
 
+## Context usage
+
+The bridge normalizes `thread/tokenUsage/updated` into `runtime/contextUsageUpdated`, using `last.totalTokens` and the event's `modelContextWindow`. The last measurement and a per-thread revision are saved in manager metadata and included in `thread/read` and `runtime/connected` snapshots, even after replay-buffer eviction or runtime replacement. Children keep their own native thread IDs; their usage never replaces their parent's measurement. The UI shows only the selected session, excludes unsent drafts, and displays an unknown state until the first measurement. An unknown/nonpositive window omits the percentage. Compaction may decrease usage; accumulated `total` is not a context measurement.
+
+`tests/context-usage.test.mjs` covers calculation, validation, isolation, persistence, replay, archival and native ID replacement. `apps/web/tests/context-usage.mjs` exercises live UI updates, HTTP/WebSocket races, reconnect, reload, keyboard access and narrow layouts with fixtures.
+
 ## Regeneration
 
 Regeneration for a reviewed pinned version:
@@ -22,4 +28,4 @@ Regeneration for a reviewed pinned version:
 CODEX_HOME=/path/to/empty/protected/home vendor/codex app-server generate-ts --out /tmp/codex-generated
 ```
 
-Copy these three files unchanged, review protocol changes and rerun the privacy, first-thread, workflow-mode and reconnect compatibility tests before deploying an upgrade. Version selection and idle-workspace rollout are managed by the update workflow described in [OPERATIONS.md](../../OPERATIONS.md).
+Copy the initialization types and `ThreadTokenUsageUpdatedNotification`, `ThreadTokenUsage`, `TokenUsageBreakdown` unchanged, review protocol changes and rerun the privacy, first-thread, context-usage, workflow-mode and reconnect compatibility tests before deploying an upgrade. Version selection and idle-workspace rollout are managed by the update workflow described in [OPERATIONS.md](../../OPERATIONS.md).

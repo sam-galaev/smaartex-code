@@ -5,6 +5,8 @@ import type Docker from 'dockerode';
 import type { WebSocket } from 'ws';
 import {randomUUID} from 'node:crypto';
 import type {SavedPlan} from '../../../packages/shared/workflow.ts';
+import type {ThreadTokenUsageUpdatedNotification} from '../../../packages/codex-protocol/generated/ThreadTokenUsageUpdatedNotification.ts';
+import {isContextUsage,measureContextUsage,type ContextUsage} from '../../../packages/shared/context-usage.ts';
 
 const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','artifact','realtime_conversation'];
 
@@ -23,6 +25,8 @@ export class CodexBridge {
   turnOutcomes=new Map<string,{threadId:string;status:'completed'|'interrupted'|'failed';error:any}>();
   childParents=new Map<string,string>();
   plans=new Map<string,SavedPlan>();
+  contextUsage=new Map<string,ContextUsage>();
+  onContextUsage: (id:string,usage:ContextUsage|null)=>Promise<void>;
   epoch=randomUUID();
   version="";
   ready=false;
@@ -34,9 +38,11 @@ export class CodexBridge {
   // Native thread/start has no rollout file until the first turn. Keep the actual
   // native response for that short interval; resuming it would incorrectly fail.
   freshThreads=new Map<string,any>();
-  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>,onPlan:(id:string,plan:SavedPlan)=>Promise<void>=async()=>{},savedPlans:{[id:string]:SavedPlan}={}) {
+  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>,onPlan:(id:string,plan:SavedPlan)=>Promise<void>=async()=>{},savedPlans:{[id:string]:SavedPlan}={},context:{saved?:{[id:string]:ContextUsage};onUpdate?:(id:string,usage:ContextUsage|null)=>Promise<void>}={}) {
     this.docker=docker; this.container=container; this.onThread=onThread;this.onPlan=onPlan;
     this.plans=new Map(Object.entries(savedPlans));
+    this.contextUsage=new Map(Object.entries(context.saved||{}).filter(([,usage])=>isContextUsage(usage)));
+    this.onContextUsage=context.onUpdate|| (async()=>{});
   }
   async start(allowInstructions:boolean) {
     const args=['codex','app-server','--strict-config','--listen','stdio://'];
@@ -111,6 +117,18 @@ export class CodexBridge {
     }
     if(message.method==='thread/started' && message.params?.thread?.id) void this.onThread(message.params.thread.id).catch(()=>this.close());
     const threadId=message.params?.threadId;
+    if(message.method==='thread/tokenUsage/updated'){
+      const params=message.params as ThreadTokenUsageUpdatedNotification;
+      if(typeof params?.threadId!=='string'||!params.threadId)return;
+      const usage=measureContextUsage(params.tokenUsage,params.turnId,this.contextUsage.get(params.threadId));
+      if(!usage)return;
+      this.contextUsage.set(params.threadId,usage);
+      void this.onContextUsage(params.threadId,usage).catch(()=>this.close());
+      const event={sequence:++this.sequence,method:'runtime/contextUsageUpdated',params:{threadId:params.threadId,rootThreadId:this.rootThread(params.threadId),contextUsage:usage}};
+      this.events.push(event);if(this.events.length>1000)this.events.shift();
+      for(const peer of this.peers)if(peer.readyState===1)peer.send(JSON.stringify(event));
+      return;
+    }
     const proposedPlan=item?.type==='agentMessage'&&typeof item.text==='string'?item.text.match(/<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>/)?.[1]:undefined;
     if(threadId&&(message.method==='turn/plan/updated'||message.method==='item/completed'&&(item?.type==='plan'||proposedPlan!==undefined))){
       const current=this.plans.get(threadId)||{last_plan:null,plan:[],plan_explanation:null};
@@ -152,13 +170,13 @@ export class CodexBridge {
       // empty thread after a mode/container change, retaining its public ID in
       // control-plane metadata. Never replace a session with real history.
       if(method==='thread/resume'&&this.freshThreads.has(params.threadId)&&/no rollout found|rollout.*not found|thread not loaded:|thread not found:|thread [0-9a-f-]{36} not found/i.test(error.message||'')){
-        const {threadId,...options}=params;const replacement=await this.call('thread/start',options);this.freshThreads.delete(threadId);return {...replacement,replacedThreadId:threadId};
+        const {threadId,...options}=params;const replacement=await this.call('thread/start',options);this.freshThreads.delete(threadId);await this.forgetContextUsage(threadId);return {...replacement,replacedThreadId:threadId};
       }
       throw error;
     });
     if(method==='thread/start'&&result.thread?.id)this.freshThreads.set(result.thread.id,result);
     if(method==='turn/start')this.freshThreads.delete(params.threadId);
-    if(method==='thread/archive')this.freshThreads.delete(params.threadId);
+    if(method==='thread/archive'){this.freshThreads.delete(params.threadId);await this.forgetContextUsage(params.threadId);}
     return result;
   }
   async audit() {
@@ -194,7 +212,12 @@ export class CodexBridge {
     const plan=this.plans.get(threadId)||{last_plan:null,plan:[],plan_explanation:null};
     const pendingQuestions=[...this.questions.entries()].filter(([,q])=>this.rootThread(q.params.threadId)===threadId).map(([requestId,q])=>({requestId,...q.params,rootThreadId:threadId}));
     const activeTurn=[...this.turnThreads.entries()].find(([,id])=>id===threadId)?.[0]||null;
-    return {...plan,activeTurn,pendingQuestions};
+    return {...plan,activeTurn,pendingQuestions,contextUsage:this.contextUsage.get(threadId)||null};
+  }
+  async forgetContextUsage(threadId:string) {
+    this.contextUsage.delete(threadId);
+    this.events=this.events.filter(event=>!(event.method==='runtime/contextUsageUpdated'&&event.params.threadId===threadId));
+    await this.onContextUsage(threadId,null);
   }
   reconcileTurns(threadId:string,turns:any[]) {
     // Native thread/read hydrates persisted rollout history. Its tail can still
@@ -219,7 +242,7 @@ export class CodexBridge {
   }
   attach(peer:WebSocket,after=0) {
     this.peers.add(peer);
-    const ids=new Set([...this.plans.keys(),...this.turnThreads.values(),...[...this.questions.values()].map(q=>this.rootThread(q.params.threadId))]);
+    const ids=new Set([...this.plans.keys(),...this.contextUsage.keys(),...this.turnThreads.values(),...[...this.questions.values()].map(q=>this.rootThread(q.params.threadId))]);
     const threads=Object.fromEntries([...ids].map(id=>[id,this.snapshot(id)]));
     peer.send(JSON.stringify({sequence:this.sequence,method:'runtime/connected',params:{busy:this.busy,epoch:this.epoch,threads}}));
     if(after>this.sequence)after=0;

@@ -1,0 +1,49 @@
+{
+  "verifiedAt": "2026-10-09T13:07:20.311547+00:00",
+  "origin": "https://code.smaartex.com",
+  "services": [
+    "workspace-manager",
+    "web"
+  ],
+  "images": {
+    "platform": "sha256:22084ebccaf564e1d321ee0aee9cb04c510aa8e2d237608309a71ea3095821c5",
+    "web": "sha256:4581be77a78d4167994b7a2cc027f6b7c84c1499ba33c3c0963fa44debcb07ee"
+  },
+  "backup": "/srv/smaartex-code/backups/20261009T125602Z.tar.gpg",
+  "backupChecksumVerified": true,
+  "rollbackImages": {
+    "platform": "smaartex-platform:pre-context-window-20261009T125602Z",
+    "web": "smaartex-web:pre-context-window-20261009T125602Z"
+  },
+  "preReleaseTests": {
+    "workflow": 28,
+    "chatState": 6,
+    "runtime": 3,
+    "typecheck": "passed",
+    "webBuild": "passed",
+    "webDockerBuild": "passed",
+    "contextBrowserContract": "passed",
+    "workbenchBrowserContract": "passed"
+  },
+  "deploymentChecks": {
+    "imageIdsMatch": true,
+    "apiHealth": "ok",
+    "loginHttpStatus": 200,
+    "managerHealth": {
+      "ok": true,
+      "total": 3,
+      "stopped": 3,
+      "busy": false
+    },
+    "contextBrowserOnDeployedOrigin": "passed on HTTP and HTTPS with API/WebSocket fixtures",
+    "managerContractInDeployedContainer": "passed with an isolated CodexBridge fixture",
+    "healthcheckScript": "passed",
+    "inference": "not exercised",
+    "httpsLoginHttpStatus": 200,
+    "httpsApiHealth": "ok",
+    "workbenchBrowserOnDeployedOrigin": "passed on HTTPS with API/WebSocket and CSP-compatible preview fixtures",
+    "workbenchBrowserErrors": []
+  },
+  "databaseMigrationRequired": false,
+  "initialOrigin": "http://app.smaartex.localhost:8080"
+}

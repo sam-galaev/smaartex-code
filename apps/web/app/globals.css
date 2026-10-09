@@ -1775,6 +1775,60 @@ td {
   text-align: center;
   padding: 9px 0 11px;
 }
+.context-usage {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  color: #afa2c0;
+}
+.context-usage-warning { color: #e9bf69; }
+.context-usage-critical { color: #f28e99; }
+.context-usage-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.context-usage-button:focus-visible { outline: 2px solid #cebbe8; outline-offset: 2px; }
+.context-usage-track {
+  display: block;
+  width: 70px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #343148;
+}
+.context-usage-track > span { display: block; height: 100%; background: currentColor; }
+.context-usage-offline { font-size: 8px; }
+.context-usage-tooltip {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(270px, 65vw);
+  padding: 10px;
+  border: 1px solid #514662;
+  border-radius: 7px;
+  background: #211d32;
+  color: #e4daef;
+  box-shadow: 0 4px 16px #0006;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.context-usage:hover .context-usage-tooltip,
+.context-usage:focus-within .context-usage-tooltip,
+.context-usage.is-open .context-usage-tooltip { display: flex; flex-direction: column; gap: 4px; }
 .review-file {
   border: 1px solid #343148;
   border-radius: 7px;

@@ -1,3 +1,5 @@
+import type { ContextUsage } from "../../../packages/shared/context-usage";
+
 let csrf = "";
 export const setCsrf = (value: string) => {
   csrf = value;
@@ -93,4 +95,5 @@ export interface Thread {
   archived?: boolean;
   turns?: any[];
   status?: any;
+  contextUsage?: ContextUsage | null;
 }
