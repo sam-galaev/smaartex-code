@@ -47,7 +47,7 @@ services:
       PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://smaartex.localhost:8081}
       POSTGRES_DB: ${POSTGRES_DB:-smaartex-code}
       POSTGRES_USER: ${POSTGRES_USER:-smaartex-code}
-      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-4}
       WORKSPACE_IDLE_MINUTES: ${WORKSPACE_IDLE_MINUTES:-30}
     depends_on:
       postgres: {condition: service_healthy}
@@ -85,7 +85,7 @@ services:
       BROKER_CONTAINER: smaartex-broker
       EGRESS_CONTAINER: smaartex-egress
       PREVIEW_CONTAINER: smaartex-preview
-      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-2}
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-4}
       SHELL_MEMORY: ${SHELL_MEMORY:-805306368}
       AGENT_MEMORY: ${AGENT_MEMORY:-805306368}
     volumes:

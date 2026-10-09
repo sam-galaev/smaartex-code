@@ -59,7 +59,7 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 Работают восемь platform services: web, control-plane, PostgreSQL, workspace-manager, auth-broker, preview-gateway, Caddy и Squid egress proxy. Runtime-контейнеры Shell/Agent создаёт manager по требованию. После финального обновления images все восемь сервисов и runtime containers пересозданы; повторные acceptance checks подтвердили сохранение прежних project files и независимых Git identities. Production services работают из собранных images, без bind mount исходников приложения.
 
-Предел — **две одновременно активные среды**. На каждый Shell и Agent выделены 1 CPU, 768 MiB RAM и 256 PID. Автопауза — 30 минут; активные turns, терминал и работающие build/dev-server учитываются. Проверен отказ от остановки живого dev-server и последующая автопауза после его завершения. При свободном диске менее 5 GiB выдаётся предупреждение, менее 2 GiB блокируются новые старты/создание. Это резерв свободного места, не отдельная жёсткая disk quota каждого проекта.
+Предел — **четыре одновременно активные среды на весь сайт** (`MAX_RUNNING_WORKSPACES=4`; увеличен с двух 9 октября 2026). Лимит общий для всех пользователей. На каждый Shell и Agent выделены 1 CPU, 768 MiB RAM и 256 PID. Автопауза — 30 минут; активные turns, терминал и работающие build/dev-server учитываются. Проверен отказ от остановки живого dev-server и последующая автопауза после его завершения. При свободном диске менее 5 GiB выдаётся предупреждение, менее 2 GiB блокируются новые старты/создание. Это резерв свободного места, не отдельная жёсткая disk quota каждого проекта. Четыре пары могут суммарно использовать до 6 GiB RAM; на VPS с 5,8 GiB RAM лимит допускает четыре среды с обычной нагрузкой, но не гарантирует четыре одновременные тяжёлые сборки.
 
 `systemd` units `smaartex.service`, `smaartex-firewall.service` и `smaartex-verify-boot.service` включены; основная платформа активна. `smaartex-backup.timer` включён: ежедневно 03:00 UTC с задержкой до 5 минут. Backup временно останавливает изменяющие сервисы и активные workspace, затем возобновляет их.
 
@@ -290,3 +290,11 @@ Image IDs: manager/platform — `sha256:22084ebccaf564e1d321ee0aee9cb04c510aa8e2
 - Снимок до переключения и зашифрованное TLS-состояние: `/srv/smaartex-code/backups/public-https-20261009T125857Z`. Полная конфигурация, обслуживание, перенос и откат: [docs/public-https.md](docs/public-https.md).
 
 Обязательных действий для обычного входа не осталось: открыть https://code.smaartex.com и войти с прежними учётными данными. Для нового ChatGPT OAuth consent по-прежнему нужен SSH forward 1455.
+
+## Лимит активных сред — 9 октября 2026
+
+Общий лимит увеличен с двух до четырёх в действующем `infra/.env`, Compose defaults и `.env.example`. Применены только настройки `workspace-manager` и `control-plane`, с прежними image IDs и без пересборки. Перед перезапуском проверено отсутствие активных Codex turns. Manager `/health` и environment обоих контейнеров подтвердили значение 4; control-plane healthy, публичный `/healthz` отвечает 200.
+
+Проект AllInfoEx (`e73c77fa-429c-48e3-a6d8-bf2d5aae5b49`), первая среда своего владельца, успешно запущен третьей активной средой. Статус синхронизирован в БД, старт записан в audit log с источником `workspace-limit-maintenance`. ID и StartedAt прежних четырёх workspace-контейнеров сохранены. Проверена одновременная работа трёх сред; четыре одновременные тяжёлые сборки не проверялись.
+
+Прежняя конфигурация и результаты проверки сохранены в `/srv/smaartex-code/backups/workspace-limit-20261009T161654Z/`, включая `release.json`. Для отката лимита восстановите `infra/.env` из этого каталога и выполните `scripts/compose.sh up -d --no-deps --no-build workspace-manager control-plane` при отсутствии активных Codex turns.
