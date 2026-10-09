@@ -34,6 +34,14 @@ test('extractor refuses traversal, absolute members, symlink ancestors, external
   [{name:prefix+'leak',type:'hardlink',target:'/etc/passwd'}],
   [{name:prefix+'fifo',type:'fifo'}],
   [{name:'srv/smaartex-code/workspaces-foreign/marker',content:'bad'}],
+  [{name:'srv/smaartex-code/caddy-foreign/marker',content:'bad'}],
  ];
  for(const items of cases){const dir=await stage(items);try{const r=extract(dir);assert.notEqual(r.status,0,JSON.stringify(items));}finally{await fs.rm(dir,{recursive:true,force:true});}}
+});
+
+test('extractor preserves private TLS state for public HTTPS recovery',async()=>{
+ const name='srv/smaartex-code/caddy/data/caddy/certificates/fixture/key';
+ const dir=await stage([{name,content:'SYNTHETIC_TLS_FIXTURE',mode:0o600}]);
+ try{const r=extract(dir);assert.equal(r.status,0,r.stderr);const file=path.join(dir,'payload',name);assert.equal(await fs.readFile(file,'utf8'),'SYNTHETIC_TLS_FIXTURE');assert.equal((await fs.stat(file)).mode&0o777,0o600);}
+ finally{await fs.rm(dir,{recursive:true,force:true});}
 });

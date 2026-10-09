@@ -4,16 +4,16 @@
 
 ## Доступ с MacBook
 
-На VPS слушают только loopback-порты. DNS и публичный HTTPS пока не настраиваются.
+Откройте **https://code.smaartex.com**. Интерфейс и изолированные preview `https://<workspace-id>.preview.smaartex.com` работают через HTTPS без SSH-туннеля. DNS управляется через Cloudflare, сертификаты Let’s Encrypt автоматически продлевает Caddy. Конфигурация и откат: [docs/public-https.md](docs/public-https.md).
+
+SSH-туннель нужен только на время входа в ChatGPT для его loopback callback:
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
-  -L 127.0.0.1:8080:127.0.0.1:8080 \
-  -L 127.0.0.1:8081:127.0.0.1:8081 \
   -L 127.0.0.1:1455:127.0.0.1:1455 root@178.162.252.7
 ```
 
-Оставьте терминал открытым. Интерфейс: **http://app.smaartex.localhost:8080**. Для изолированных адресов preview `<workspace-id>.smaartex.localhost:8081` используйте Chrome или Firefox. Эти имена обрабатываются браузером как loopback, публичная DNS-запись не нужна.
+Оставьте этот терминал открытым до завершения входа в ChatGPT. После перехода с локального адреса потребуется повторный вход в приложение; используйте прежние логин и пароль.
 
 Администратор `admin` уже настроен; используйте свой установленный пароль. Для первоначальной установки или намеренного сброса пароля выполните в другом терминале:
 
@@ -25,7 +25,7 @@ ssh -t root@178.162.252.7 /opt/smaartex-code/scripts/create-admin.sh
 
 ## ChatGPT
 
-Администрирование → ChatGPT → официальный Sign in with ChatGPT. Подтвердите вход в браузере. Callback `http://127.0.0.1:1455/auth/callback` проходит через третий SSH forward.
+Администрирование → ChatGPT → официальный Sign in with ChatGPT. Подтвердите вход в браузере. Callback `http://127.0.0.1:1455/auth/callback` проходит через SSH forward порта 1455.
 
 Нативный Codex Device Code технически выдаётся, но его OAuth grant отличается от документированного ChatGPT-plan SIWC. Его credentials не используются для inference в этой платформе. Поддерживаемый основной путь — SIWC dynamic public client + PKCE, `resource.invoke` / `chatgpt.tokens.use.direct` и `api.openai.com/v1`. Никаких API keys или внутренних `chatgpt.com/backend-api`.
 

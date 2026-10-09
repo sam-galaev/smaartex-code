@@ -930,6 +930,8 @@ ssh -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 1455:127.0.0.1:1455 <ssh
 
 Caddy с автоматическим HTTPS для `code.example.com`. Для wildcard `*.preview.example.com` при необходимости нужен DNS challenge/соответствующая конфигурация. Если DNS/provider credentials недоступны, сделать main HTTPS и документировать оставшийся шаг настройки preview.
 
+Реализованная конфигурация с 2026-10-09: `https://code.smaartex.com` и `https://<workspace-id>.preview.smaartex.com`, DNS-only Cloudflare и автоматический Let’s Encrypt DNS-01 в Caddy. `PUBLIC_HTTPS=1` подключает `infra/compose.public.yaml`; API token хранится как Docker secret. Сертификаты/ACME сохраняются в `/srv/smaartex-code/caddy` и входят в encrypted backup. SSH forward 1455 сохранён только для OAuth callback. Точный периметр, проверенные сценарии и откат: [docs/public-https.md](docs/public-https.md).
+
 ---
 
 ## 17. Docker Compose и контейнерные образы

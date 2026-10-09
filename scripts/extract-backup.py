@@ -5,7 +5,7 @@ The staging tree is private and must never be executed before review/restore.
 """
 import tarfile,sys,pathlib,os,shutil
 stage=pathlib.Path(sys.argv[1]);dest=stage/'payload';dest.mkdir(mode=0o700)
-allowed=('srv/smaartex-code/workspaces','srv/smaartex-code/users','srv/smaartex-code/manager','srv/smaartex-code/secrets/app','srv/smaartex-code/secrets/openai','opt/smaartex-code','database.dump')
+allowed=('srv/smaartex-code/workspaces','srv/smaartex-code/users','srv/smaartex-code/manager','srv/smaartex-code/secrets/app','srv/smaartex-code/secrets/openai','srv/smaartex-code/caddy','opt/smaartex-code','database.dump')
 def namecheck(name):
  p=pathlib.PurePosixPath(name)
  if p.is_absolute() or '..' in p.parts or not any(str(p)==a or str(p).startswith(a+'/') for a in allowed):raise ValueError('Unapproved archive path')

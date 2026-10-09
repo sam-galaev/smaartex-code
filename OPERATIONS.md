@@ -34,7 +34,7 @@ Workspace delete — quarantine: контейнеры останавливают
 
 Прямой выход workspace в интернет закрыт. HTTP/HTTPS через Squid разрешены для npm, Node, PyPI, Python, GitHub, Debian/Ubuntu и указанных в `infra/squid.conf` источников зависимостей. Для новой зависимости добавляйте точный необходимый домен после проверки. Private/link-local/metadata IP адреса блокируются даже при разрешённом DNS имени. Raw SSH в GitHub не разрешён текущим egress: используйте Git HTTPS и `gh auth setup-git`.
 
-Preview слушает только порт 3000 внутри выбранного Shell/Agent. Каждому workspace соответствует отдельный `<id>.smaartex.localhost:8081`, cookie host-only и HttpOnly; доступ проверяется на каждом HTTP запросе и WS upgrade. Cookie приложения не передаётся проекту. Проектный Set-Cookie подавляется; полноценная разработка собственной cookie-auth потребует отдельной согласованной политики cookie namespace. HTTP+WebSocket/HMR поддерживаются. В SSH-режиме preview доступен внутри интерфейса и в отдельной вкладке; личный браузер не доступен агенту.
+Preview слушает только порт 3000 внутри выбранного Shell/Agent. Каждому workspace соответствует отдельный `https://<id>.preview.smaartex.com`, cookie host-only и HttpOnly; доступ проверяется на каждом HTTP запросе и WS upgrade. Cookie приложения не передаётся проекту. Проектный Set-Cookie подавляется; полноценная разработка собственной cookie-auth потребует отдельной согласованной политики cookie namespace. HTTPS+WebSocket/HMR поддерживаются. Preview доступен внутри интерфейса и в отдельной вкладке без SSH-туннеля; личный браузер не доступен агенту.
 
 ## Codex / ChatGPT
 
@@ -70,18 +70,13 @@ Audit UI содержит только тип операции, UUID, имя т�
 
 После изменения requirements/runtime image обязательно повторите `tests/privacy-codex.test.mjs`, live runtime tests и реальный turn с подключённым ChatGPT. Синтетический OAuth тест полезен для гонок, но не подтверждает entitlement.
 
-## Будущий домен и HTTPS
+## Домен и HTTPS
 
-Сейчас порты 80/443 закрыты и никакая DNS запись не используется. Архитектура уже разделяет UI origin и уникальные preview origins. Когда появится домен:
+С 2026-10-09 интерфейс доступен на **https://code.smaartex.com**, preview — на `https://<workspace-id>.preview.smaartex.com`. DNS-only A-записи Cloudflare указывают на `178.162.252.7`; Caddy принимает TCP 80/443 и перенаправляет HTTP на HTTPS.
 
-1. Настроить `code.smaartex.com` на VPS и отдельный wildcard namespace для preview.
-2. В отдельном изменении Caddy включить автоматический TLS, persistent certificate data и публикацию 80/443; открыть эти порты firewall только после проверки.
-3. Изменить `APP_PUBLIC_URL=https://code.smaartex.com`, `PREVIEW_PUBLIC_URL=https://preview.smaartex.com`; UI создаёт `https://<id>.preview.smaartex.com`.
-4. Адаптировать host/CSP matchers Caddy, настроить wildcard сертификат через DNS challenge либо отдельную выдачу сертификатов.
-5. Cookies приложения автоматически станут Secure с префиксом `__Host-`; не задавать Domain `.smaartex.com`.
-6. SIWC loopback callback по официальному протоколу можно оставить через SSH. Не заменять redirect_uri произвольным публичным callback без проверки протокола.
+Публичный overlay включается строкой `PUBLIC_HTTPS=1` в `infra/.env`. Caddy получает ограниченный DNS API Token из Docker secret и автоматически выпускает/продлевает сертификаты Let’s Encrypt через DNS-01. Постоянные каталоги `/srv/smaartex-code/caddy` включены в encrypted backup. Внутренние порты остаются закрыты; `127.0.0.1:8080/healthz` сохраняется для мониторинга.
 
-Эти действия меняют конфигурацию периметра, а не файловую, сессионную или OAuth архитектуру.
+Cookies приложения host-only, Secure, HttpOnly, с префиксом `__Host-`. После смены адреса требуется повторный вход. SIWC callback `127.0.0.1:1455` остаётся через SSH. Детали, временные pins образов и откат: [docs/public-https.md](docs/public-https.md).
 
 ## Проверка после подключения владельца
 
@@ -130,11 +125,11 @@ systemctl list-timers smaartex-codex-update.timer
 
 ## Обновление рабочего интерфейса и preview
 
-Канонический адрес SSH-интерфейса: `http://app.smaartex.localhost:8080`, корень preview: `http://smaartex.localhost:8081`. В `infra/.env` соответствующие значения задаются через `APP_PUBLIC_URL` и `PREVIEW_PUBLIC_URL`. SSH forwards остаются на `127.0.0.1` как прежде. Caddy перенаправляет старые адреса интерфейса на новый; health endpoint продолжает отвечать напрямую. При первом переходе потребуется повторный вход, поскольку cookie привязана к прежнему hostname.
+Текущий интерфейс: `https://code.smaartex.com`, корень preview: `https://preview.smaartex.com`; конечный адрес включает UUID workspace. Значения `APP_PUBLIC_URL` и `PREVIEW_PUBLIC_URL` в `infra/.env` согласованы с `infra/compose.public.yaml`. Старый loopback-интерфейс на 8080 перенаправляет на HTTPS; `/healthz` отвечает напрямую. Порт 8081 не публикуется. SSH forward 1455 нужен только для OAuth callback. При переходе с прежнего hostname нужен повторный вход.
 
 Миграция `003_workflow.sql` добавляет режимы и черновики к существующим сессиям. Исходные threads и история не удаляются. Команды preview лежат в `manager/preview/<workspace-id>.json`, данные процесса и ограниченный журнал — в home выбранного контейнера. Остановка рабочей среды останавливает preview; автоматического запуска серверов после восстановления нет.
 
-Перед выпуском выполняются существующие тесты, `npm run test:workflow`, web typecheck/build и browser smoke. Сохраните прежние platform/web images, выполните `scripts/backup.sh`, затем пересоберите и замените сервисы. Миграция добавочная; при откате приложения дополнительные поля можно оставить. Для отката адресов восстановите согласованно Caddyfile, два PUBLIC_URL и образы.
+Перед выпуском выполняются существующие тесты, `npm run test:workflow`, web typecheck/build и browser smoke. Сохраните прежние platform/web images, выполните `scripts/backup.sh`, затем пересоберите и замените сервисы. Миграция добавочная; при откате приложения дополнительные поля можно оставить. Для отката адресов восстановите согласованно режим `PUBLIC_HTTPS`, Caddy/Compose-конфигурацию, два PUBLIC_URL и образы по [инструкции HTTPS](docs/public-https.md).
 
 Режимы «Обсудить» и «План» используют read-only bind mount проекта в agent-container. Переключение между этими режимами и «Делать» пересоздаёт только контейнер агента, сохраняя его home и историю. Терминал и Shell-preview продолжают работать. Сервер preview, запущенный внутри Agent, при таком переключении останавливается; для постоянного превью выбирайте Shell.
 

@@ -42,11 +42,21 @@ for key in ['POSTGRES_DB','POSTGRES_USER']:
 p.write_text('\n'.join(lines)+'\n');p.chmod(0o600)
 ENVFIX
 cp -a "$STAGE/payload/opt/smaartex-code/infra/Caddyfile" "$ROOT/infra/Caddyfile"
+for config in Caddyfile.public compose.public.yaml; do
+ if [ -f "$STAGE/payload/opt/smaartex-code/infra/$config" ]; then
+  cp -a "$STAGE/payload/opt/smaartex-code/infra/$config" "$ROOT/infra/$config"
+ fi
+done
+if [ -d "$STAGE/payload/srv/smaartex-code/caddy" ]; then
+ if [ -d "$DATA/caddy" ]; then mv "$DATA/caddy" "$RECOVERY/caddy"; fi
+ cp -a "$STAGE/payload/srv/smaartex-code/caddy" "$DATA/caddy"
+fi
 "$ROOT/scripts/compose.sh" exec -T postgres dropdb -U smaartex-code smaartex-code
 "$ROOT/scripts/compose.sh" exec -T postgres createdb -U smaartex-code smaartex-code
 "$ROOT/scripts/compose.sh" exec -T postgres pg_restore -U smaartex-code -d smaartex-code --no-owner --no-acl < "$STAGE/payload/database.dump"
 chown -hR 1000:1000 "$DATA/workspaces" "$DATA/users"
 python3 "$ROOT/scripts/provision-secrets.py"
+"$ROOT/scripts/firewall.sh"
 "$ROOT/scripts/compose.sh" up -d
 "$ROOT/scripts/compose.sh" exec -T control-plane node --import tsx -e 'import("./packages/db/index.ts").then(async({pool})=>{await pool.query("DELETE FROM user_sessions");await pool.query("DELETE FROM preview_tickets");await pool.end()})'
 echo 'Restored. Review workspace status and reconnect ChatGPT when required. Previous state remains protected in backups/pre-restore-*.'

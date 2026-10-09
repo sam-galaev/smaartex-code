@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# Preserve SSH. UFW does not protect Docker-published ports; all app binds are loopback.
+# Preserve SSH. UFW alone does not protect Docker-published ports.
 ufw allow 22/tcp >/dev/null
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
@@ -23,3 +23,17 @@ iptables -A SMAARTEX-WORKSPACE -s 10.203.0.0/16 -p tcp -m multiport --dports 312
 iptables -A SMAARTEX-WORKSPACE -s 10.203.0.0/16 -j DROP
 iptables -A SMAARTEX-WORKSPACE -j RETURN
 iptables -C DOCKER-USER -j SMAARTEX-WORKSPACE 2>/dev/null || iptables -I DOCKER-USER 1 -j SMAARTEX-WORKSPACE
+# Public HTTPS is opt-in; keep all other externally forwarded Docker ports closed.
+iptables -N SMAARTEX-PUBLIC 2>/dev/null || true
+iptables -F SMAARTEX-PUBLIC
+if grep -qx 'PUBLIC_HTTPS=1' /opt/smaartex-code/infra/.env; then
+ ufw allow 80/tcp comment 'Smaartex HTTP redirect' >/dev/null
+ ufw allow 443/tcp comment 'Smaartex HTTPS' >/dev/null
+ iptables -A SMAARTEX-PUBLIC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+ for port in 80 443; do
+  iptables -A SMAARTEX-PUBLIC -i ens3 -p tcp -m conntrack --ctorigdst 178.162.252.7 --ctorigdstport "$port" -j RETURN
+ done
+ iptables -A SMAARTEX-PUBLIC -i ens3 -j DROP
+fi
+iptables -A SMAARTEX-PUBLIC -j RETURN
+iptables -C DOCKER-USER -j SMAARTEX-PUBLIC 2>/dev/null || iptables -I DOCKER-USER 1 -j SMAARTEX-PUBLIC

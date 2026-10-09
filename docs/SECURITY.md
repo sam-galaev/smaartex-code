@@ -19,19 +19,23 @@ Shell и agent работают с UID/GID 1000 внутри своих конт
 
 ## Доступ к приложению
 
-Без домена приложение слушает только host loopback. Открывайте его через SSH:
+Интерфейс доступен на `https://code.smaartex.com`; preview использует отдельный origin `https://<workspace-uuid>.preview.smaartex.com`. DNS-only записи Cloudflare указывают на VPS. Caddy завершает TLS, а HTTP на порту 80 перенаправляет на HTTPS. Встроенная авторизация остаётся обязательной: публичная регистрация не добавлена.
+
+SSH-туннель нужен только для OAuth callback `http://127.0.0.1:1455/auth/callback`:
 
 ```sh
-ssh -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 1455:127.0.0.1:1455 USER@VPS
+ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 USER@VPS
 ```
 
-Основной адрес — `http://app.smaartex.localhost:8080`. Preview использует отдельный hostname `<workspace-uuid>.smaartex.localhost:8081`; браузер должен разрешать `.localhost` в loopback. OAuth callback — `http://127.0.0.1:1455/auth/callback`.
-
-Пароли хешируются Argon2id. Browser session token случайный; БД хранит его SHA-256. Cookies имеют HttpOnly, host-only и SameSite=Strict; Secure и префикс `__Host-` включаются в HTTPS-режиме. В текущем loopback HTTP-режиме Secure не устанавливается, а транспорт до VPS защищён SSH. Изменяющие API проверяют Origin и CSRF token; WebSocket upgrade проверяет Origin, сессию и ownership. Login ограничен по частоте. Истечение/отключение сессии закрывает WebSocket; сервер повторно проверяет сессию периодически.
+Пароли хешируются Argon2id. Browser session token случайный; БД хранит его SHA-256. Cookies приложения имеют `__Host-`, Secure, HttpOnly, host-only и SameSite=Strict. Изменяющие API проверяют Origin и CSRF token; WebSocket upgrade проверяет Origin, сессию и ownership. Login ограничен по частоте. Истечение/отключение сессии закрывает WebSocket; сервер повторно проверяет сессию периодически. Preview cookie — отдельная host-only Secure/HttpOnly cookie; приложению проекта не передаются cookies платформы.
 
 UUID workspace не является credential. REST, терминал, Codex, файлы и preview разрешаются только после серверной проверки принадлежности. Браузер не выбирает Docker ID, image, host path или произвольные app-server RPC/config overrides.
 
-Для публичного использования необходимо настроить DNS, HTTPS/Caddy, `APP_PUBLIC_URL`, отдельный preview domain и соответствующие host/CSP правила. Не заменяйте loopback bind на `0.0.0.0` до настройки HTTPS.
+Внешние входящие TCP-порты: SSH 22, HTTP redirect 80 и HTTPS 443. UFW дополняется ограничением Docker forwarding в `DOCKER-USER`; внутренние сервисы, OAuth callback и локальный healthcheck не публикуются. `/internal/*` закрыт на Caddy. CSP ограничивает iframe пространством HTTPS preview и разрешает WSS основного origin.
+
+Caddy получает отдельный Cloudflare DNS API Token с `Zone:Read` и `DNS:Edit` для `smaartex.com` через Docker secret. Файл токена имеет `root:root`, `0600`; workspace и пользовательский frontend доступа к нему не имеют. Каталоги сертификатов/ACME постоянные и входят в encrypted backup. Конфигурация и откат: [public-https.md](public-https.md).
+
+Режим без домена сохранён как вариант начальной установки: базовый Compose с `PUBLIC_HTTPS=0` публикует только loopback 8080/8081/1455 и требует SSH-туннель. Он не является текущим production-режимом.
 
 ## Полностью чистый Codex
 

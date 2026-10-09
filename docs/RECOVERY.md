@@ -4,7 +4,7 @@
 
 ## Что сохраняется
 
-Зашифрованный архив включает PostgreSQL custom-format dump, project/shell-home/agent-home/CODEX_HOME всех workspace, user-scoped Git/gh/SSH, registry manager, application/broker secrets, `.env` и Caddyfile. Финальные архивы также включают исходники `/opt/smaartex-code` с lockfiles; platform build caches, vendor binaries и Git history исключаются. Images/dependencies и pinned vendor binary восстанавливаются через проверенный install script. Ранний проверочный архив содержал минимальный обязательный набор данных и конфигурации.
+Зашифрованный архив включает PostgreSQL custom-format dump, project/shell-home/agent-home/CODEX_HOME всех workspace, user-scoped Git/gh/SSH, registry manager, application/broker secrets, `.env`, Caddyfile, публичный Compose overlay и постоянные каталоги Caddy (`/srv/smaartex-code/caddy`, сертификаты и ACME account). Финальные архивы также включают исходники `/opt/smaartex-code` с lockfiles; platform build caches, vendor binaries и Git history исключаются. Images/dependencies и pinned vendor binary восстанавливаются через проверенный install script. Ранний проверочный архив содержал минимальный обязательный набор данных и конфигурации.
 
 OAuth access/refresh tokens входят в архив только внутри encrypted vault, а весь архив дополнительно защищён GPG. При восстановлении старая rotating OAuth-сессия **не активируется**: на существующем VPS сохраняются текущие credentials и keys; на новом VPS выполняется новый вход ChatGPT. Это предотвращает повторное использование устаревшего refresh token.
 
@@ -15,7 +15,7 @@ OAuth access/refresh tokens входят в архив только внутри
 - HOME выбранного Shell/Agent содержит `.local/state/smaartex-preview` с журналом и служебным состоянием. После восстановления процесс нужно запустить заново: PID из архива не означает работающий сервер.
 - Несохранённый текст Monaco, черновик ещё не созданной сессии и настройки панелей находятся в браузере и не входят в серверный архив. Перед backup сохраните файлы и дождитесь сохранения серверных черновиков.
 
-После восстановления проверьте беседу и черновики, переход «Обсудить → План → Делать», Git status, запуск preview и его отдельный origin. Канонические loopback-адреса: `http://app.smaartex.localhost:8080` и `<workspace-id>.smaartex.localhost:8081`. При возврате к прежней версии приложения восстанавливайте согласованно images, `.env` и Caddyfile; добавочные поля миграции можно оставить в БД.
+После восстановления проверьте беседу и черновики, переход «Обсудить → План → Делать», Git status, запуск preview и его отдельный origin. Текущие адреса: `https://code.smaartex.com` и `https://<workspace-id>.preview.smaartex.com`. Проверьте `PUBLIC_HTTPS=1`, Cloudflare DNS secret и постоянные каталоги сертификатов. При возврате к прежней версии приложения восстанавливайте согласованно images, `.env` и Caddy/Compose-конфигурацию; добавочные поля миграции можно оставить в БД. Возврат к SSH-режиму описан в [public-https.md](public-https.md).
 
 ## Создание backup
 
@@ -73,9 +73,11 @@ Registry/workspace directories берутся из выбранного архи
 1. Подготовьте совместимый Linux/Docker host и проверенную копию исходников/зависимостей. Установите платформу с новым набором application service keys.
 2. Передайте encrypted archive и его hash по SSH. Отдельно передайте сохранённый `backup_key` в защищённый root-only файл с mode 0600.
 3. Запустите PostgreSQL и инфраструктуру, затем `restore.sh ... --verify-only` и полное восстановление. Если `install.sh` ещё не выполнен, сначала создайте каталоги и сервисные образы; restore использует уже работающий PostgreSQL.
-4. Проверьте `.env`, host/DNS/TLS/firewall, доступные resources, версии images и root-only права.
+4. До запуска публичного Caddy восстановите или создайте Cloudflare DNS token с правами только на нужную зону; сохраните его в `/srv/smaartex-code/secrets/app/cloudflare_api_token` с mode 0600. `restore.sh` сохраняет архивные secrets в recovery-каталоге для ручного разбора, но не активирует их автоматически. Для другого VPS замените IP/interface в публичном Compose и firewall, обновите DNS. Проверьте `.env`, DNS/TLS, доступные resources, версии images и root-only права.
 5. Введите новый ChatGPT OAuth consent через админку; старый refresh token из backup не используйте. User Git credentials будут восстановлены из user directories, если их удалённая авторизация всё ещё действительна.
 6. Откройте один тестовый workspace, проверьте marker, Git author, чтение/запись, terminal и history resume. Реальный inference требует нового ChatGPT подключения.
+
+Публичный Caddy нужно собрать из `infra/caddy.Dockerfile` до восстановления. На текущем VPS `PUBLIC_CONTROL_IMAGE` и `PUBLIC_PREVIEW_IMAGE` указывают на локальный снимок `smaartex-platform:public-runtime-20261009`; обычный backup не включает Docker images. При переносе восстановите этот снимок из отдельной защищённой копии либо соберите согласованную версию platform image и обновите оба pin. Каталоги Caddy входят в новые архивы; старые архивы без них остаются совместимыми и потребуют выпуска сертификатов заново.
 
 Для переносимого bootstrap сохраняйте также исходники с lockfiles, закреплённые версии/digests images, спецификацию и отчёт. Наличие только `/var/lib/docker` не заменяет backup persistent directories.
 

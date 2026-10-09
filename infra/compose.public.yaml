@@ -1,0 +1,30 @@
+# Opt-in overlay. Enable only once the DNS token and certificates are ready.
+services:
+  control-plane:
+    image: ${PUBLIC_CONTROL_IMAGE:-smaartex-platform:1.0.0}
+    environment:
+      APP_PUBLIC_URL: https://code.smaartex.com
+      PREVIEW_PUBLIC_URL: https://preview.smaartex.com
+  preview-gateway:
+    image: ${PUBLIC_PREVIEW_IMAGE:-smaartex-platform:1.0.0}
+    environment:
+      APP_PUBLIC_URL: https://code.smaartex.com
+      PREVIEW_PUBLIC_URL: https://preview.smaartex.com
+  caddy:
+    image: smaartex-caddy:2.11.7-cloudflare-0.2.4
+    build:
+      context: .
+      dockerfile: caddy.Dockerfile
+    secrets: [cloudflare_api_token]
+    ports: !override
+      - '178.162.252.7:80:80'
+      - '178.162.252.7:443:443'
+      - '127.0.0.1:8080:8080'
+    volumes: !override
+      - './Caddyfile.public:/etc/caddy/Caddyfile:ro'
+      - '/srv/smaartex-code/caddy/data:/data'
+      - '/srv/smaartex-code/caddy/config:/config'
+    tmpfs: !override ['/tmp:size=16m,mode=1777']
+secrets:
+  cloudflare_api_token:
+    file: /srv/smaartex-code/secrets/app/cloudflare_api_token

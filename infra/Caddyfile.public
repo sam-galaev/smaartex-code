@@ -1,0 +1,62 @@
+{
+	admin off
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+	log {
+		exclude http.log.error
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+(dns_tls) {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1 1.0.0.1
+	}
+}
+
+code.smaartex.com {
+	import dns_tls
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://code.smaartex.com; worker-src 'self' blob:; frame-src https://*.preview.smaartex.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
+	handle /internal/* {
+		respond 404
+	}
+	handle /api/* {
+		reverse_proxy control-plane:3001
+	}
+	handle /ws/* {
+		reverse_proxy control-plane:3001
+	}
+	handle /healthz {
+		reverse_proxy control-plane:3001
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+*.preview.smaartex.com {
+	import dns_tls
+	@wrong not expression `{http.request.host}.matches("^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.preview\\.smaartex\\.com$")`
+	respond @wrong 403
+	reverse_proxy preview-gateway:3003
+}
+
+# Existing monitoring keeps using the loopback-only port.
+:8080 {
+	@wrong not host 127.0.0.1 localhost app.smaartex.localhost
+	respond @wrong 403
+	handle /healthz {
+		reverse_proxy control-plane:3001
+	}
+	handle {
+		redir https://code.smaartex.com{uri} 308
+	}
+}
