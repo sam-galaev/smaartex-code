@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-10",
+  "headBeforeCommit": "ad754d0c7616b9e284c6e87544b11a01c1940bc6",
+  "incident": {
+    "rootCause": "The child runs as UID 1000, but agent-home/.cache and .cache/smaartex were root:root mode 0700, so it could not traverse to the private summary artifact. The failed transfer predates migration 006, so its failure_stage/failure_code columns are null.",
+    "repair": "Directory preparation now repairs only .cache, .cache/smaartex, and .cache/smaartex/archive-summary through held no-follow directory descriptors. The child role now has a narrow read-only tagged-summary contract for internal archive preparation; ordinary project-worker reports and tool/model policy are unchanged."
+  },
+  "backup": {
+    "path": "/srv/smaartex-code/backups/20261010T132301Z.tar.gpg",
+    "sha256": "61f2eb5b86c7b7aa2eefa27247e091d77b65f574934dfce6a476d050add8ee48",
+    "isolatedRestoreVerify": "passed; live database unchanged",
+    "rollbackManifest": "/srv/smaartex-code/backups/operator-retry-20261010T132301Z/release.json"
+  },
+  "deployedImages": {
+    "codexVersion": "0.161.0",
+    "workspacePolicyHash": "8cb0591913f7",
+    "workspaceImageId": "sha256:007716d150827023f5ca6d1f113304792a2fbcf2ce01c70135f7bdc58f2fc062",
+    "workspaceManagerImageId": "sha256:de2e56e728cd03ec392365ff12663a146ff5c5c1e1d54152f0811fbe200964eb",
+    "controlPlaneImageId": "sha256:54e7640accfa55d15dcd241fafc71faf51867f371046c80bab39ebe46792c3bc",
+    "workspaceRefsUpdated": 5,
+    "temporarySmokeWorkspaceAlsoUpdated": true
+  },
+  "checks": {
+    "candidateModelAudit": "gpt-6-astra and gpt-6-luna passed; no inference in image audit",
+    "pinnedCodexRuntimeTests": "2/2 passed",
+    "targetedTestsAfterOperatorPath": "24/24 passed",
+    "typecheck": "passed",
+    "backupAndRestoreVerify": "passed",
+    "migration006": "present",
+    "httpsHealth": "passed",
+    "operatorRouteWithoutServiceKey": "local request returned 404",
+    "artifactDirectories": "18/18 checked directories across five production workspaces and one temporary smoke workspace had UID/GID 1000 and mode 0700; zero temporary artifacts remained after successful transfers"
+  },
+  "syntheticTransfer": {
+    "result": "completed",
+    "retryReusedSameRequestAndDestination": true,
+    "sourceRemainedArchived": true,
+    "destinationVisiblePlanningFalse": true,
+    "summaryRequest": "accepted",
+    "preparationTurn": "completed and hidden",
+    "child": {
+      "model": "gpt-6-luna",
+      "reasoningEffort": "medium",
+      "completed": true,
+      "ownTaggedSummary": true,
+      "readPrivateArtifact": true
+    },
+    "rootProjectToolCalls": 0,
+    "summaryArtifactCleanup": "passed"
+  },
+  "requestedArchivedTransfer": {
+    "result": "completed",
+    "retryUsedExistingRequestIdAndDestination": true,
+    "sourceRemainedArchived": true,
+    "destinationVisiblePlanningFalse": true,
+    "summaryRequest": "accepted",
+    "preparationTurn": "completed and hidden",
+    "childModel": "gpt-6-luna",
+    "childReasoningEffort": "medium",
+    "childOwnTaggedSummaryAndArtifactRead": true,
+    "visibleSummaryAndRootAcknowledgement": true,
+    "rootProjectToolCalls": 0,
+    "sourceContentOrTranscript": "not stored in this evidence file",
+    "childSummaryLengthBucket": "under_12k"
+  },
+  "limitations": [
+    "Archive preparation instructs the native child to read only supplied artifacts and uses a read-only project mount; Codex does not offer a per-child broker-enforced read allowlist.",
+    "The 500000 context window and 400000 auto-compact threshold are configuration-verified; compaction was not artificially triggered."
+  ],
+  "cleanup": {
+    "workflowCheckProfilesRemoved": 4,
+    "workflowCheckWorkspacesRemoved": 15,
+    "productionWorkspaceRowsPreserved": 5,
+    "registryTombstonesRetainedToKeepAllocatedSlotsReserved": true,
+    "legacyReadOnlyArchivesPreserved": 12,
+    "requestedArchivedSourcePreserved": true
+  },
+  "finalPostReleaseBackup": {
+    "path": "/srv/smaartex-code/backups/20261010T133130Z.tar.gpg",
+    "sha256": "a9245c1aca85f733743918c8a21e20dd986cafba93674994851289b2183479b4",
+    "isolatedRestoreVerify": "passed; live database unchanged",
+    "rollbackManifest": "/srv/smaartex-code/backups/archive-artifact-retry-post-20261010T133130Z/release.json"
+  },
+  "operatorRetryAuditEvents": 1,
+  "postCleanup": {
+    "workflowCheckProfiles": 0,
+    "workspaceRows": 5,
+    "legacyReadOnlyArchives": 12,
+    "activeTransfers": 0,
+    "retainedAllocatorTombstones": 15
+  }
+}

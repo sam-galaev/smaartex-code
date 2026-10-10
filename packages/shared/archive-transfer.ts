@@ -39,6 +39,15 @@ export function archivedText(thread:any){
 export function splitArchiveText(text:string,size=30000){const parts:string[]=[];let part='';for(const char of text){if(part.length+char.length>size&&part){parts.push(part);part='';}part+=char;}if(part)parts.push(part);return parts;}
 export function resumedThreadId(result:any,currentId:string){return typeof result?.thread?.id==='string'?result.thread.id:currentId;}
 
+export async function reusablePreparationTurn(turns:any[],summaryForTurn:(turn:any)=>Promise<string|null>){
+  const candidates=[...(turns||[])].reverse().filter((turn:any)=>(turn.items||[]).some((item:any)=>item.type==='userMessage'&&String(item.text||'').startsWith('Archive context preparation.')));
+  for(const turn of candidates){
+    if(turn.status==='inProgress')return {turn,summary:null};
+    if(turn.status==='completed'){const summary=await summaryForTurn(turn);if(summary)return {turn,summary};}
+  }
+  return null;
+}
+
 export function recoverPreparationTurn(turns:any[]){
   return [...(turns||[])].reverse().find((turn:any)=>{
     if(!(turn.items||[]).some((item:any)=>item.type==='userMessage'&&String(item.text||'').startsWith('Archive context preparation.')))return false;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {CodexBridge} from '../services/workspace-manager/src/codex.ts';
-import {conversationMode,modeSettings,rejectLegacyMode,rejectModelOverrides} from '../packages/shared/workflow.ts';
+import {conversationMode,modeSettings,rejectLegacyMode,rejectModelOverrides,SUBAGENT_DEVELOPER_INSTRUCTIONS} from '../packages/shared/workflow.ts';
 import {SessionLock} from '../services/workspace-manager/src/session-lock.ts';
 
 function bridge() {
@@ -28,6 +28,15 @@ test('planning is a preference; root role, fixed model, and permissions are expl
     if(planning){assert.match(settings.collaborationMode.settings.developer_instructions,/<proposed_plan>/);assert.match(settings.collaborationMode.settings.developer_instructions,/<archive_summary>/);}else assert.doesNotMatch(settings.collaborationMode.settings.developer_instructions,/<proposed_plan>/);
     assert.equal(settings.collaborationMode.mode,planning?'plan':'default');
   }
+});
+
+test('Luna keeps normal report format except for explicit read-only archive-summary preparation',()=>{
+ assert.match(SUBAGENT_DEVELOPER_INSTRUCTIONS,/Do not spawn additional agents/);
+ assert.match(SUBAGENT_DEVELOPER_INSTRUCTIONS,/internal archive-context preparation/);
+ assert.match(SUBAGENT_DEVELOPER_INSTRUCTIONS,/read only the supplied archive artifacts/);
+ assert.match(SUBAGENT_DEVELOPER_INSTRUCTIONS,/exactly one <archive_summary>/);
+ assert.match(SUBAGENT_DEVELOPER_INSTRUCTIONS,/For all other tasks send the parent a concise report/);
+ assert.match(modeSettings('discussion','gpt-6-astra','medium',true).collaborationMode.settings.developer_instructions,/internal task is archive-context preparation/);
 });
 
 test('browser/server policy rejects old mode and arbitrary model/effort fields',()=>{

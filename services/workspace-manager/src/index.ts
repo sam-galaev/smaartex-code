@@ -2,12 +2,13 @@ import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import Docker from 'dockerode';
 import { timingSafeEqual } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import {ZodError,z} from 'zod';
 import {readReleases,updateWindow,nextUpdateWindow,validTimezone,type UpdateState} from './updates.ts';
 import { CodexBridge } from './codex.ts';
+import {ensureArchiveArtifactDirectory,withArchiveArtifactDirectory,assertAgentCanReadArchiveArtifact} from './archive-artifacts.ts';
 import {conversationMode,modeSettings,type SavedPlan} from '../../../packages/shared/workflow.ts';
 import {registerWorkflowRoutes,isWorkflowBusy} from './workflow.ts';
 import {SessionLock} from './session-lock.ts';
@@ -54,7 +55,7 @@ app.addHook('onRequest',async(req:any)=>{
  if(id&&!req.url.endsWith('/status')){if(updating.has(id))fail('Codex is updating; retry shortly',503);if(!req.url.startsWith('/ws/')){inflight.set(id,(inflight.get(id)||0)+1);req.workspaceLease=id;}}
 });
 app.addHook('onResponse',async(req:any)=>{if(req.workspaceLease)inflight.set(req.workspaceLease,Math.max(0,(inflight.get(req.workspaceLease)||1)-1));});
-app.setErrorHandler((e:any,req,reply)=>{const privacy=typeof e.message==='string'&&e.message.startsWith('Privacy policy violation'),status=e instanceof ZodError?400:privacy?409:e.statusCode||500;process.stderr.write(JSON.stringify({service:'workspace-manager',event:'runtime.error',route:req.routeOptions.url,status})+'\n');reply.code(status).send({error:e instanceof ZodError?'Некорректные параметры запроса':privacy?'Privacy policy violation / unsupported Codex version':e.statusCode?e.message:'Runtime operation failed'});});
+app.setErrorHandler((e:any,req,reply)=>{const privacy=typeof e.message==='string'&&e.message.startsWith('Privacy policy violation'),status=e instanceof ZodError?400:privacy?409:e.statusCode||500,safeCode=e?.code==='ARCHIVE_ARTIFACT_PATH_UNSAFE'?'ARCHIVE_ARTIFACT_PATH_UNSAFE':undefined;process.stderr.write(JSON.stringify({service:'workspace-manager',event:'runtime.error',route:req.routeOptions.url,status})+'\n');reply.code(status).send({error:e instanceof ZodError?'Некорректные параметры запроса':privacy?'Privacy policy violation / unsupported Codex version':e.statusCode?e.message:'Runtime operation failed',...(safeCode?{code:safeCode}:{})});});
 app.get('/healthz',async()=>({ok:true,service:'workspace-manager'}));
 async function inspect(name:string){try{return await docker.getContainer(name).inspect();}catch(e:any){if(e.statusCode===404)return null;throw e;}}
 async function command(r:Record,cmd:string[],input?:string,containerType:'shell'|'agent'='shell',timeout=15000):Promise<{stdout:string,stderr:string,code:number}>{
@@ -73,6 +74,7 @@ async function diskGuard(){const s=await fs.statfs(root);if(s.bavail*s.bsize<2*1
 async function createStorage(r:Record){
   const base=path.join(root,'workspaces',r.id),git=path.join(root,'users',r.ownerId,'git');
   for(const p of ['project','shell-home','agent-home','codex-home'])await directory(path.join(base,p));
+  await ensureArchiveArtifactDirectory(path.join(root,'workspaces'),r.id);
   for(const p of ['','gh','ssh'])await directory(path.join(git,p));
   const config=path.join(git,'gitconfig');try{await fs.writeFile(config,'[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = /workspace\n',{flag:'wx',mode:0o600});await fs.chown(config,1000,1000);}catch(e:any){if(e.code!=='EEXIST')throw e;}
   for(const role of ['shell','agent']){await directory(path.join(base,`${role}-home`,'.config'));}
@@ -113,10 +115,10 @@ async function ensureRunning(r:Record,explicit=false){return serial(async()=>{
   await sweepArchiveArtifacts(r);
   r.lastActiveAt=new Date().toISOString();await persist();return {status:'running'};
 });}
-function archiveArtifactDirectory(r:Record){return path.join(root,'workspaces',r.id,'agent-home','.cache','smaartex','archive-summary');}
 async function sweepArchiveArtifacts(r:Record){
-  const dir=archiveArtifactDirectory(r);await fs.mkdir(dir,{recursive:true,mode:0o700});await fs.chown(dir,1000,1000);
-  for(const name of await fs.readdir(dir)){if(!/^[0-9a-f-]{36}\.txt(?:\.tmp)?$/.test(name))continue;const file=path.join(dir,name);const stat=await fs.lstat(file).catch(()=>null);if(!stat||!stat.isFile()||stat.isSymbolicLink()||Date.now()-stat.mtimeMs>60*60*1000)await fs.rm(file,{force:true});}
+  await withArchiveArtifactDirectory(path.join(root,'workspaces'),r.id,async access=>{
+    for(const name of await fs.readdir(access.directoryFdPath)){if(!/^[0-9a-f-]{36}\.txt(?:\.tmp)?$/i.test(name))continue;const file=access.childPath(name),stat=await fs.lstat(file).catch(()=>null);if(stat?.isSymbolicLink()||stat?.isFile()&&Date.now()-stat.mtimeMs>60*60*1000)await fs.unlink(file).catch(()=>{});}
+  });
 }
 async function stop(r:Record,reason:'manual'|'idle'='manual'){return serial(async()=>{if(reason==='idle'&&(await status(r)).busy)return {status:'running',skipped:'busy'};r.manualStopped=r.manualStopped===true||reason==='manual';await persist();agents.get(r.id)?.close(1008,'Workspace stopped');agents.delete(r.id);for(const stream of terminals.get(r.id)||[]){stream.smaartexPeer?.close(1008,'Workspace stopped');stream.destroy();}terminals.delete(r.id);for(const name of [names(r).shell,names(r).agent]){const s=await inspect(name);if(s?.State.Running)await docker.getContainer(name).stop({t:15});}return {status:'stopped'};});}
 async function setAgentAccess(r:Record,readOnly:boolean){
@@ -180,8 +182,22 @@ app.post('/workspaces/:id/activity',async(req:any)=>{const r=record(req.params.i
 app.delete('/workspaces/:id',async(req:any)=>{const r=record(req.params.id);await stop(r);r.deletedAt=new Date().toISOString();await persist();return {quarantined:true};});
 app.post('/workspaces/:id/restore',async(req:any)=>{const r=record(req.params.id,true);delete r.deletedAt;await persist();return {restored:true};});
 app.get('/health',async()=>({ok:true,codexUpdates:await readReleases(root),maxRunning,memoryPerContainerMiB:memory/1024/1024,workspaces:await Promise.all(registry.filter(r=>!r.deletedAt).map(status)),disk:await fs.statfs(root).then(s=>({availableBytes:s.bavail*s.bsize,totalBytes:s.blocks*s.bsize,warning:s.bavail*s.bsize<5*1024*1024*1024}))}));
-app.post('/workspaces/:id/codex/archive-artifacts',async(req:any)=>{const r=record(req.params.id);const v=z.object({artifactId:z.string().uuid(),text:z.string().min(1).max(2_500_000)}).strict().parse(req.body);await ensureRunning(r);const dir=archiveArtifactDirectory(r),file=path.join(dir,`${v.artifactId}.txt`);await fs.mkdir(dir,{recursive:true,mode:0o700});await fs.chown(dir,1000,1000);const tmp=file+'.tmp';await fs.writeFile(tmp,v.text,{mode:0o400});await fs.chown(tmp,1000,1000);await fs.rename(tmp,file);return {artifactId:v.artifactId,path:`/home/dev/.cache/smaartex/archive-summary/${v.artifactId}.txt`};});
-app.delete('/workspaces/:id/codex/archive-artifacts/:artifactId',async(req:any)=>{const r=record(req.params.id);const id=z.string().uuid().parse(req.params.artifactId);await fs.rm(path.join(archiveArtifactDirectory(r),`${id}.txt`),{force:true});return {ok:true};});
+app.post('/workspaces/:id/codex/archive-artifacts',async(req:any,reply:any)=>{
+ const r=record(req.params.id),v=z.object({artifactId:z.string().uuid(),text:z.string().min(1).max(2_500_000)}).strict().parse(req.body);
+ await ensureRunning(r);
+ return withArchiveArtifactDirectory(path.join(root,'workspaces'),r.id,async access=>{
+  const file=access.childPath(`${v.artifactId}.txt`);let installed=false;
+  try{
+   const handle=await fs.open(file,fsConstants.O_WRONLY|fsConstants.O_CREAT|fsConstants.O_EXCL|fsConstants.O_NOFOLLOW,0o400);installed=true;
+   try{await handle.writeFile(v.text);await handle.chown(1000,1000);await handle.chmod(0o400);const stat=await handle.stat();if(!stat.isFile()||stat.uid!==1000||stat.gid!==1000||(stat.mode&0o777)!==0o400)throw new Error('ARCHIVE_ARTIFACT_UNREADABLE');}finally{await handle.close();}
+   const stat=await fs.lstat(file);if(stat.isSymbolicLink()||!stat.isFile()||stat.uid!==1000||stat.gid!==1000||(stat.mode&0o777)!==0o400)throw new Error('ARCHIVE_ARTIFACT_UNREADABLE');
+   const containerPath=`/home/dev/.cache/smaartex/archive-summary/${v.artifactId}.txt`;
+   await assertAgentCanReadArchiveArtifact(containerPath,(args)=>command(r,args,undefined,'agent'));
+   return {artifactId:v.artifactId,path:containerPath};
+  }catch(error:any){if(installed)await fs.unlink(file).catch(()=>{});if(error?.code==='ARCHIVE_ARTIFACT_UNREADABLE')return reply.code(503).send({error:'Archive artifact is not readable by the workspace agent',code:'ARCHIVE_ARTIFACT_UNREADABLE'});throw error;}
+ });
+});
+app.delete('/workspaces/:id/codex/archive-artifacts/:artifactId',async(req:any)=>{const r=record(req.params.id);const id=z.string().uuid().parse(req.params.artifactId);return withArchiveArtifactDirectory(path.join(root,'workspaces'),r.id,async access=>{await fs.unlink(access.childPath(`${id}.txt`)).catch((error:any)=>{if(error?.code!=='ENOENT')throw error;});return {ok:true};});});
 app.put('/runtime/update-timezones',async(req:any)=>{
   if(!Array.isArray(req.body?.users))fail('Invalid timezones');
   for(const u of req.body.users){if(!validTimezone(u.timezone))continue;for(const r of registry.filter(r=>r.ownerId===u.id))r.timezone=u.timezone;}
@@ -344,6 +360,9 @@ app.get('/ws/workspaces/:id/terminal',{websocket:true},(socket,req:any)=>{
   })().catch(()=>socket.close(registry.find(r=>r.id===req.params.id)?.manualStopped?1008:1011,'Terminal unavailable'));
 });
 for(const r of registry)if(r.update?.state==='applying'||r.update?.state==='preparing')await rollbackUpdate(r);
+const archiveDirectoryRepairs=await Promise.allSettled(registry.filter(r=>!r.deletedAt).map(sweepArchiveArtifacts));
+const archiveDirectoryRepairFailures=archiveDirectoryRepairs.filter(result=>result.status==='rejected').length;
+if(archiveDirectoryRepairFailures)process.stderr.write(JSON.stringify({service:'workspace-manager',event:'archive_artifact_directories_unavailable',count:archiveDirectoryRepairFailures})+'\n');
 await app.listen({host:'0.0.0.0',port:Number(process.env.PORT||3002)});
 async function reconcile(){for(const r of registry.filter(r=>!r.deletedAt)){try{if((await inspect(names(r).shell))?.State.Running)for(const role of ['shell','agent'] as const)await ensureNetwork(r,role);}catch{/* Services may still be starting; next operation and interval retry. */}}}
 void serial(reconcile);setInterval(()=>{void serial(reconcile);},60000).unref();
