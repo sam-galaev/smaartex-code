@@ -49,3 +49,4 @@ artifact = false
 realtime_conversation = false
 enable_request_compression = false
 skip_host_skill_discovery = true
+default_mode_request_user_input = true

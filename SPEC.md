@@ -1,4 +1,4 @@
-> Актуализация 2026-10-08: по прямому решению владельца разрешены Code Mode, локальные субагенты и веб-поиск. Прежние запреты этих трёх возможностей ниже заменены этим решением; запреты личной памяти, Apps/Plugins/MCP и browser/computer use сохраняются. Каталог моделей динамический. Обновления стабильного Codex — понедельник 03:00–05:00 по IANA-зоне владельца, только для свободных сред; детали и откат описаны в OPERATIONS.md.
+> Актуализация 2026-10-10: root фиксирован на GPT-6 Astra medium, исполнители и summary children — GPT-6 Luna medium. Пользователь переключает planning boolean; прежние беседы доступны только в read-only архиве. Code Mode, локальные субагенты и веб-поиск разрешены; память ChatGPT, Apps/Plugins/MCP и browser/computer use остаются выключены. Обновления Codex — понедельник 03:00–05:00 по IANA-зоне владельца, только для свободных сред; rollout/rollback описаны в OPERATIONS.md.
 
 # SPEC.md — Smaartex Code: собственная браузерная среда для vibe coding на Codex
 
@@ -392,7 +392,7 @@ browser_use_full_cdp_access = false
 in_app_browser = false
 computer_use = false
 multi_agent = true
-multi_agent_v2 = true
+default_mode_request_user_input = true
 code_mode = true
 code_mode_host = true
 code_mode_only = true
@@ -412,6 +412,8 @@ goals = false
 web_search = "live"
 personality = "none"
 developer_instructions = ""
+model_context_window = 500000
+model_auto_compact_token_limit = 400000
 
 [features]
 apps = false
@@ -422,7 +424,7 @@ hooks = false
 memories = false
 goals = false
 multi_agent = true
-multi_agent_v2 = true
+default_mode_request_user_input = true
 code_mode = true
 code_mode_host = true
 code_mode_only = true
@@ -431,7 +433,13 @@ browser_use_external = false
 browser_use_full_cdp_access = false
 in_app_browser = false
 computer_use = false
-personality = false
+
+[features.multi_agent_v2]
+enabled = true
+max_concurrent_threads_per_session = 4
+wait_agent_enabled = true
+expose_spawn_agent_model_overrides = true
+subagent_developer_instructions = "You are the fixed project worker running gpt-6-luna with medium reasoning. Perform the delegated project research, edits, and verification. Follow the exact task and applicable project instructions. Do not spawn additional agents. Send the parent a concise report with actions, paths, checks, issues, and unfinished work; never send source, diffs, or raw logs."
 
 [memories]
 use_memories = false
@@ -451,7 +459,7 @@ enabled = false
 - Не монтировать в agent-container `~/.codex/skills`, `.agents/skills`, плагины, каталоги маркетплейсов или host-level MCP credentials. Не устанавливать сторонние skills/plugin packages в базовый образ.
 - Не объявлять `mcp_servers` и не принимать MCP-конфигурацию через фронтенд. Проверять, что реально загруженных MCP servers **ноль**, в том числе через plugin-bundled MCP и project overrides.
 - Не создавать и не загружать `hooks.json`, inline `[hooks]`, repo/plugin hooks или managed hooks. Проверять отсутствие реально зарегистрированных Codex lifecycle hooks. Обычные Git hooks в репозитории при необходимости рассматриваются отдельно: они не являются Codex hooks, но должны быть под контролем самого проекта.
-- Не пересылать в `codex app-server` персональные системные/developer messages, ChatGPT profile, подсказки из прошлых workspace, аккаунтные instructions или личные документы. Базовые developer instructions приложения пустые; для режимов «Обсудить»/«План» сервер задаёт короткую инструкцию о выбранном поведении, а права записи обеспечивает Docker (§ 7.4). Допускаются технические инструкции адаптера имён локальных инструментов SIWC; они не содержат персонального контекста.
+- Не пересылать в `codex app-server` персональные системные/developer messages, ChatGPT profile, подсказки из прошлых workspace, аккаунтные instructions или личные документы. Root instructions задают Astra coordinator role; managed `subagent_developer_instructions` — отдельную Luna project-worker role. Эффективные значения проверяются перед ходом, а права записи обеспечивает Docker (§ 7.4). Допускаются технические инструкции адаптера имён локальных инструментов SIWC; они не содержат персонального контекста.
 - В новых проектах никаких `AGENTS.md` по умолчанию. **Project-local `AGENTS.md`, `SPEC.md`, `roadmap.md` разрешены только если владелец данного проекта явно их создал/импортировал и включил.** При `git clone` уже существующего репозитория с `AGENTS.md`, `AGENTS.override.md`, `.codex/config.toml`, `.agents/skills`, MCP/plugins/hooks не запускать agent молча: показать предупреждение и потребовать явный review/opt-in или изолировать сторонние конфиги. Не удалять исходные файлы проекта без согласия.
 - Любое применение project-local `AGENTS.md` относится **только к этому workspace** и не становится global policy других workspaces.
 
@@ -508,7 +516,7 @@ turn/interrupt / cancellation → остановить работу
 
 ### 7.2 Правила выполнения команд Codex
 
-Codex запускает инструменты **в agent container**, не на VPS-хосте и не в control-plane. В режиме «Делать» контейнер может редактировать проект и запускать `npm`, `git`, `python`; в «Обсудить»/«План» проект монтируется только для чтения (§ 7.4). Никакого Docker socket, привилегий хоста или доступа к чужим volume.
+Codex запускает инструменты **в agent container**, не на VPS-хосте и не в control-plane. При `planning=true` project и agent Git mounts доступны только для чтения; при следующем ходу `planning=false` Luna может править проект (§ 7.4). Astra root технически ограничен broker вопросами, планом, web search и управлением Luna children. Никакого Docker socket, привилегий хоста или доступа к чужим volume.
 
 Отключить утечку sensitive environment в tool shells (например, через Codex `shell_environment_policy` и минимальный набор переменных). Но **считать главным барьером отсутствие реальных ChatGPT токенов в контейнере вообще**, а не фильтр environment.
 
@@ -516,24 +524,29 @@ Codex запускает инструменты **в agent container**, не н�
 
 ### 7.3 Автоматический каталог и обновления
 
-Каталог `model/list` читать со всеми страницами; модели и уровни reasoning не закреплять в исходниках. Обновлять панель при открытии, переподключении и каждые 15 минут. Сохранять явный выбор, при исчезновении модели просить выбрать замену; историю не удалять. Доступность аккаунта подтверждается реальным запросом.
+Каталог `model/list` читать со всеми страницами и проверять `gpt-6-astra` и `gpt-6-luna`, обе с reasoning `medium`. Модель root/worker назначается сервером; fallback, клиентский выбор и прежние поля `model`/`effort` запрещены. Ошибка доступности или entitlement отображается без автоматической замены.
 
 Code Mode и локальная делегация работают внутри своей среды: четыре суммарных thread slots (родитель и до трёх субагентов), глубина один. Веб-поиск — документированный Responses tool через текущую SIWC-авторизацию. Техническая адаптация plaintext collaboration calls и их истории в broker допустима; hosted orchestration, личные интеграции и API-key fallback не включаются.
 
 Стабильные версии Codex проверять и применять автоматически по понедельникам 03:00–05:00 в IANA-зоне владельца каждой среды. Пояс определить браузером и дать ручную настройку; при неизвестном поясе применение отложить. Проверять целостность пакета, протокол, политику инструментов и восстановление истории до публикации кандидата. Использовать immutable image ID и отдельную версию каждой среды. Занятые среды не прерывать; повторять внутри окна, затем переносить на следующий понедельник. Shell-контейнер не пересоздавать, остановленные среды не запускать для пользователя. Сохранять snapshot и журнал автоматического отката, восстанавливать незавершённое переключение до приёма новых запросов. Версии, причины переноса и следующее окно показывать в админке.
 
-### 7.4 Режимы беседы и восстановление состояния
+### 7.4 Фиксированные роли, planning и восстановление состояния
 
-Публичный `mode`: `discuss` («Обсудить»), `plan` («План»), `execute` («Делать»). Новая сессия начинается с `discuss`; существующие сессии при миграции получают `execute`. Выбор режима сохраняется на сервере и применяется к следующему ходу. «Выполнить план» отправляет сохранённый план следующим сообщением в `execute`, сохраняя историю беседы.
+У браузера есть только сохраняемое `planning:boolean`, по умолчанию `false`. Кнопка «Планирование» и точная команда `/plan` переключают его без model call. Изменение во время хода действует со следующего хода. Planning maps to native Plan collaboration mode and a Docker read-only mount for the project and agent Git credentials. «Выполнить план» выключает planning и отправляет сохранённый план на реализацию в той же беседе.
 
-- «Обсудить» читает проект и отвечает; «План» изучает проект и формирует `<proposed_plan>`; оба режима запрещают запись в проект. «Делать» изменяет файлы непосредственно в общей папке.
-- Менеджер перед запуском проверяет Docker mount `/workspace`: `ro` для `discuss`/`plan`, `rw` для `execute`. Аналогично монтируются Git credentials агента. При смене доступа пересоздаётся только контейнер Agent; Shell, файлы и `CODEX_HOME` сохраняются. Локальные субагенты и дочерние процессы наследуют тот же mount. Если права не применились, ход не запускается.
-- Используется `sandboxPolicy: {type: "externalSandbox", networkAccess: "enabled"}` и `approvalPolicy: "never"`; `collaborationMode.mode` равен `plan` только для планирования, иначе `default`. Эти настройки, модель и developer instructions задаются сервером явно на каждом ходе. Нативный `readOnly` sandbox здесь не используется: вложенный bubblewrap не заработал с действующими ограничениями Docker; seccomp/AppArmor не ослабляются.
-- Ограничение записи относится к агенту. Shell, ручной редактор и явные Git-действия остаются пользовательскими средствами работы; режим не делает весь workspace неизменяемым. Preview в Agent при `ro` не запускается — нужно выбрать Shell. Пересоздание Agent завершает его фоновые процессы.
-- В проекте одновременно работает один основной ход; внутренние субагенты учитываются в состоянии занятости. Изменяющие Git-операции блокируются до его завершения; другие беседы можно читать.
-- `turn/plan/updated`, завершённые элементы `plan` и `<proposed_plan>` сохраняют шаги и последний план. WebSocket даёт снимок активных ходов/вопросов/планов и повтор событий по `sequence` с отдельным `epoch` после перезапуска. Повтор сообщения с тем же `requestId` не запускает новый ход.
-- Ответ `thread/read` дополняется планом и активным состоянием bridge. Известные события `turn/started`/`turn/completed` уточняют временно устаревший native-статус только для соответствующих thread/turn. Завершение ответа не доказывает прохождение тестов. Активные вопросы живут в bridge и восстанавливаются при переподключении браузера; перезапуск самого процесса Codex их сбрасывает.
+Новый root session всегда запускается как `gpt-6-astra` с reasoning `medium`. Любое исследование проекта, изменение файлов и проверки выполняет внутренний child `gpt-6-luna`, `medium`, `fork_turns="none"`. Если одна из моделей или reasoning отсутствует в фактическом catalog, backend fail-closed и не выбирает замену. Браузер не передаёт model, reasoning effort или прежний `mode`; API возвращает понятную ошибку на такие поля.
 
+Root Astra только обсуждает, планирует, задаёт вопросы, координирует Luna и оценивает его краткие отчёты. Он не читает проектные файлы/diff, не запускает команды и не пишет project code. Проектные `AGENTS.md` не загружаются автоматически в root. Broker повторно проверяет tools и исторические вызовы перед upstream, а полный streaming tool response буферизует до `response.completed`: Astra может управлять своими Luna children, но `spawn_agent` допускает только exact Luna/medium/fork none; любая project tool root call блокируется до runtime. Luna не может создавать sibling agents. На failed, incomplete, oversized либо незавершённом tool response broker не выдаёт buffered calls.
+
+Pinned Codex 0.161.0 наследует developer instructions root к V2 children даже при fork none. Конфигурация `features.multi_agent_v2.subagent_developer_instructions` заменяет их инструкцией проектного Luna worker; `CodexBridge.audit()` проверяет эффективное значение через `config/read` и feature flags перед каждым ходом. Источник: [`child_config.rs`](https://github.com/openai/codex/blob/rust-v0.161.0/codex-rs/core/src/agent/child_config.rs) и [`feature_configs.rs`](https://github.com/openai/codex/blob/rust-v0.161.0/codex-rs/features/src/feature_configs.rs).
+
+Managed Codex config задаёт `model_context_window=500000` и `model_auto_compact_token_limit=400000`; audit не допускает override этих effective значений. Token indicator берёт реальные `thread/tokenUsage/updated` события по native thread ID и не суммирует детей с root. Сохранённые старые measurements очищаются при старте bridge под новой policy.
+
+Все беседы, существовавшие до fixed-role rollout, остаются read-only архивами с сохранёнными историями, планами, черновиками и метаданными. Старый native thread читается через `thread/read` без `thread/resume`; его turn/resume запрещены API. Архивное продолжение использует requestId, durable status, retry и idempotent new-thread/message handling. Server готовит только пользовательские, assistant и plan текстовые записи без tool output/logs в короткоживущие артефакты вне `/workspace`; большой архив раскладывается на части и Luna просит сворачивать их небольшими последовательными batches в компактный summary. Новая сессия Astra остаётся planning/RO во время подготовки, просит Luna child прочитать только его private manifest и artifacts, затем автоматически получает summary как первое видимое сообщение со ссылкой на старый archive. Astra подтверждает, что summary получен, и ждёт задания; planning устанавливается `false`.
+
+Codex не даёт broker per-child tool allowlist для отдельной summary задачи: summary Luna имеет общий проектный child tool surface, но получает явную задачу не читать проект и Docker mount остаётся `ro`. Это instruction boundary для других чтений, а не техническая блокировка project reads. Старый архив никогда не запускается ради summary. Прерывания процесса восстанавливаются как retryable transfer state; artifacts удаляются после результата/ошибки и очищаются после TTL.
+
+`thread/plan/updated`, `plan` и `<proposed_plan>` продолжают сохранять plan state. WebSocket сохраняет `sequence`/`epoch`, root/child event ownership и вопросы при browser reconnect; UI показывает только root context usage. Активный root плюс children блокируют вторую задачу, а requestId предотвращает повтор turn. Project Shell/редактор и явные Git actions остаются пользовательскими средствами, не частью planning mount.
 ---
 
 ## 8. Пользователи и авторизация приложения
@@ -712,9 +725,9 @@ creating → stopped → starting → running → stopping → stopped
 │ ПРОЕКТЫ        │ ЧАТ CODEX                │ ИЗМЕНЕНИЯ | ПРЕВЬЮ       │
 │ Поиск          │ Ответы и действия агента │ ФАЙЛЫ     | ШАГИ         │
 │                │ Вопросы и план           │                          │
-│ СЕССИИ         │                          │ Diff / iframe / Monaco / │
-│ Поиск          │ Обсудить | План | Делать │ реальные шаги агента     │
-│ Создать        │ Модель, reasoning, @файл │                          │
+│ СЕССИИ | АРХИВ │ GPT-6 Astra · medium    │ Diff / iframe / Monaco / │
+│ Поиск          │ Планирование · /plan     │ реальные шаги агента     │
+│ Создать        │ @файл · Luna delegated   │                          │
 ├────────────────┴──────────────────────────┴──────────────────────────┤
 │ ТЕРМИНАЛ — свёрнут по умолчанию                                     │
 └─────────────────────────────────────────────────────────────────────┘
@@ -807,7 +820,7 @@ GET    /api/admin/system/health
 
 Для WebSocket reconnect хранить message sequencing, избегать двойной доставки/RPC и случайного старта повторного turn. Не предоставлять браузеру прямой JSON-RPC transport к host process.
 
-Контракт workflow: создание сессии принимает `title`, необязательные `model` и `mode`; PATCH — `title`, `mode`, `draft`, `reviewDrafts`. Каждый review draft содержит `id`, `path`, `side` (`old`/`new`), `line`, `revision`, `text`. POST хода принимает `text`, UUID `requestId`, необязательные `mode`, `model`, `effort`; режим по умолчанию берётся из сессии. Ни sandbox, ни произвольные developer instructions из браузера не принимаются.
+Контракт workflow: создание сессии принимает `title` и необязательный `planning:boolean`; PATCH — `title`, `planning`, `draft`, `reviewDrafts`. POST хода принимает `text`, UUID `requestId` и необязательный `planning`. `mode`, `model`, `effort`, sandbox и developer instructions от браузера отвергаются. Архивный transfer принимает UUID `requestId`; GET status этого transfer поддерживает polling/retry.
 
 `git/action` ограничен `init|branch|stage|unstage|commit|push|pr`, с подходящими полями `paths`, `name`, `message`, `title`, `body`, `base` и `expectedRevision`; интерфейс передаёт ревизию для защиты от устаревшего состояния. Git/gh вызываются через список аргументов. Preview PUT сохраняет `{command, target: "shell"|"agent"}`; GET возвращает команду, среду, порт 3000, состояние, журнал и возможную подсказку. Команда запуска — явно заданная shell-команда пользователя внутри выбранного контейнера.
 
@@ -843,9 +856,9 @@ audit_log(id uuid primary key, actor_user_id uuid null, event text,
 
 Транскрипты в БД по умолчанию не дублировать: источником истории является локальный Codex store в `CODEX_HOME`.
 
-Реальная добавочная миграция `packages/db/migrations/003_workflow.sql` расширяет `codex_threads`: `mode` с ограничением `discuss|plan|execute` и default `execute` для старых строк, `draft` (text), `review_drafts` (JSON-массив). Новые сессии API создаёт в `discuss`. Владение проверяется через проект и публичный ID сессии; нативный `codex_thread_id` остаётся внутренней связью.
+Миграция `004_fixed_roles_archive.sql` добавляет planning/policy/archive fields, удаляет legacy mode и переводит существующие беседы в read-only archive, не удаляя transcript. `005_archive_transfers.sql` сохраняет idempotency/status новых чатов и переносов. Владение проверяется через проект и public thread ID; native `codex_thread_id` остаётся внутренней связью.
 
-Последний план, его шаги/пояснение и режим Docker mount хранятся в реестре workspace-manager (`manager/registry.json`) на сервере. Preview-команда и target сохраняются в `manager/preview/<workspace-id>.json`; target также записывается в строку workspace для шлюза. Активные ходы/вопросы и overlay статусов — оперативное состояние bridge, а не новая таблица транскриптов.
+Последний план, его шаги/пояснение и режим Docker mount хранятся в реестре workspace-manager (`manager/registry.json`) на сервере; planning хранится в PostgreSQL. Preview-команда и target сохраняются в `manager/preview/<workspace-id>.json`; target также записывается в строку workspace для шлюза. Активные ходы/вопросы и overlay статусов — оперативное состояние bridge, а не новая таблица транскриптов.
 
 ---
 

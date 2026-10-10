@@ -1,0 +1,79 @@
+{
+  "releaseDate": "2026-10-10",
+  "result": "passed",
+  "environment": "production deployment with isolated synthetic smoke workspaces only",
+  "codex": {
+    "version": "0.161.0",
+    "workspaceImage": "smaartex-workspace:0.161.0-f18bf9da661b",
+    "workspaceImageId": "sha256:4a6b7930f01acf486bc611d836f5c9018568a2865b09a09ffd181d10c01030cf",
+    "policyHash": "f18bf9da661b",
+    "root": { "model": "gpt-6-astra", "reasoningEffort": "medium" },
+    "child": { "model": "gpt-6-luna", "reasoningEffort": "medium", "forkTurns": "none" },
+    "contextWindow": 500000,
+    "autoCompactTokenLimit": 400000,
+    "autoCompactionTriggered": false
+  },
+  "migration": {
+    "applied": ["004_fixed_roles_archive.sql", "005_archive_transfers.sql"],
+    "preexistingThreadsArchivedReadOnly": 12,
+    "unarchivedLegacyThreads": 0,
+    "liveWorkspacesPreserved": 5,
+    "temporarySmokeAccountsAfterCleanup": 0
+  },
+  "smokes": {
+    "ordinaryRootAnswer": "passed",
+    "planning": {
+      "result": "passed",
+      "nativeLunaChildCompleted": true,
+      "projectMountReadOnly": true,
+      "projectWrites": 0,
+      "rootProjectToolCalls": 0
+    },
+    "executionAndIndependentVerification": {
+      "result": "passed",
+      "lunaExecutorCompleted": true,
+      "separateLunaVerifierCompleted": true,
+      "isolatedMarkerVerified": true,
+      "rootProjectToolCalls": 0
+    },
+    "archiveTransfer": {
+      "result": "passed",
+      "sourceRemainedArchived": true,
+      "sourceResumeOrTurn": false,
+      "summaryChildCompleted": true,
+      "summaryContainedSyntheticSourceCode": false,
+      "newRootReceivedSummaryAsContext": true,
+      "planningDisabledOnNewRoot": true,
+      "retryWithSameRequestIdReusedDestination": true,
+      "hiddenPreparationThreadExposedInArchiveList": false,
+      "temporaryArtifactsRemaining": 0,
+      "verificationBasis": "The integrated live harness initially read only item.text and missed a summary stored in item.content[]. The same completed real transfer was then verified through authenticated HTTP assertions against the new thread and archive list; those assertions passed.",
+      "integratedHarnessArchiveTextExtraction": "not rerun after the content[] accessor correction; archive-transfer logic and the completed live transfer were independently verified"
+    },
+    "implicitPlanWrapper": {
+      "result": "passed",
+      "userPromptNeededToMentionWrapper": false,
+      "savedPlanProduced": true,
+      "projectMountReadOnly": true,
+      "projectWrites": 0
+    }
+  },
+  "operationalChecks": {
+    "systemdService": "active and enabled",
+    "healthcheck": "passed",
+    "backup": {
+      "preMigration": "/srv/smaartex-code/backups/20261010T101821Z.tar.gpg",
+      "preMigrationRestoreVerify": "passed in isolated temporary database",
+      "postRelease": "/srv/smaartex-code/backups/20261010T112122Z.tar.gpg",
+      "postReleaseSha256": "0f2dc48e1cb3dd9126d5c48e03f1f8939662f70944d6b842fbc797d4c6abedf6",
+      "postReleaseRestoreVerify": "passed in isolated temporary database; live database unchanged"
+    },
+    "workspaceImageAppliedToLiveWorkspaceRecords": 5,
+    "runningWorkspaceAtFinalHealthcheck": "one preexisting workspace, idle; preserved"
+  },
+  "limitations": [
+    "The native Codex child tool surface cannot be restricted per individual summary child; its task prompt scopes artifact reads, and the project mount is read-only during preparation.",
+    "The configured auto-compaction threshold was verified from effective runtime configuration; no artificial large prompt was used to trigger compaction.",
+    "No customer project was used for inference smoke tests."
+  ]
+}

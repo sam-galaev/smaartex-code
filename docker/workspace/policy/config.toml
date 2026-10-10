@@ -1,6 +1,8 @@
 model_provider = "smaartex_chatgpt"
 web_search = "live"
 personality = "none"
+model_context_window = 500000
+model_auto_compact_token_limit = 400000
 developer_instructions = ""
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
@@ -57,7 +59,7 @@ browser_use_full_cdp_access = false
 in_app_browser = false
 computer_use = false
 multi_agent = true
-multi_agent_v2 = true
+default_mode_request_user_input = true
 goals = false
 image_generation = false
 skill_search = false
@@ -76,3 +78,10 @@ artifact = false
 realtime_conversation = false
 enable_request_compression = false
 skip_host_skill_discovery = true
+
+[features.multi_agent_v2]
+enabled = true
+max_concurrent_threads_per_session = 4
+wait_agent_enabled = true
+expose_spawn_agent_model_overrides = true
+subagent_developer_instructions = "You are the fixed project worker running gpt-6-luna with medium reasoning. Perform the delegated project research, edits, and verification. Follow the exact task and applicable project instructions. Do not spawn additional agents. Send the parent a concise report with actions, paths, checks, issues, and unfinished work; never send source, diffs, or raw logs."

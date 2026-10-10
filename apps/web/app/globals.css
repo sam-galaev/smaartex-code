@@ -3389,6 +3389,12 @@ td {
 .session-navigation .thread-row > button:first-child > svg { flex-shrink: 0; }
 .session-navigation .thread-row > .icon-button { opacity: .5; flex-shrink: 0; }
 .session-navigation .thread-row:hover > .icon-button, .session-navigation .thread-row > .icon-button:focus-visible { opacity: 1; }
+.session-navigation .archive-heading { margin-top: 10px; }
+.session-navigation .archive-row { flex-wrap: wrap; align-items: center; border-bottom: 1px solid #26283c; }
+.session-navigation .archive-row > .archive-title { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 100%; padding: 8px 3px; color: #a9a5bd; text-align: left; border: 0; background: transparent; }
+.session-navigation .archive-row > .archive-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-navigation .archive-row > .button { margin: 0 0 6px 23px; }
+.session-navigation .archive-row > .danger-text { padding-left: 23px; }
 .session-empty { padding: 7px; line-height: 1.7; }
 .agent-steps ol { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .agent-step { display: flex; align-items: start; gap: 10px; padding: 10px; border: 1px solid #342a42; border-radius: 7px; color: #aa95bb; font-size: 12px; line-height: 1.7; background: #17182a; }

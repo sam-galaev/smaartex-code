@@ -5,13 +5,13 @@ import { timingSafeEqual } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import {ZodError} from 'zod';
+import {ZodError,z} from 'zod';
 import {readReleases,updateWindow,nextUpdateWindow,validTimezone,type UpdateState} from './updates.ts';
 import { CodexBridge } from './codex.ts';
 import {conversationMode,modeSettings,type SavedPlan} from '../../../packages/shared/workflow.ts';
 import {registerWorkflowRoutes,isWorkflowBusy} from './workflow.ts';
 import {SessionLock} from './session-lock.ts';
-import { cleanModelCatalog, requireVerifiedThreadModel, selectCleanModel, selectEffort, type CatalogModel } from '../../../packages/shared/clean-models.ts';
+import { cleanModelCatalog, requireVerifiedThreadModel, selectCleanModel, type CatalogModel } from '../../../packages/shared/clean-models.ts';
 import type {ContextUsage} from '../../../packages/shared/context-usage.ts';
 
 const root=process.env.DATA_ROOT||'/srv/smaartex-code';
@@ -25,7 +25,7 @@ const docker=new Docker({socketPath:'/var/run/docker.sock'});
 const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
 const app=Fastify({logger:false,bodyLimit:3*1024*1024});
 await app.register(websocket,{options:{maxPayload:1024*1024}});
-type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},threadContextUsage?:{[threadId:string]:ContextUsage},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState};
+type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],archivedThreads?:string[],threadReplacements?:{[threadId:string]:string},threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},threadContextUsage?:{[threadId:string]:ContextUsage},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState};
 const registryFile=path.join(root,'manager','registry.json');
 await fs.mkdir(path.dirname(registryFile),{recursive:true,mode:0o700});
 let registry:Record[]=[];
@@ -45,6 +45,7 @@ const codexSerial=<T>(id:string,fn:()=>Promise<T>)=>runtimeLock.run(id,fn);
 function fail(message:string,statusCode=400):never{throw Object.assign(new Error(message),{statusCode});}
 function uuid(value:unknown):string{if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))fail('Invalid workspace identifier');return value.toLowerCase();}
 function record(id:unknown,includeDeleted=false){const r=registry.find(x=>x.id===uuid(id));if(!r||r.deletedAt&&!includeDeleted)fail('Workspace not found',404);return r;}
+function resolveThreadReplacement(r:Record,threadId:string){const seen=new Set<string>();let current=threadId;while(r.threadReplacements?.[current]&&!seen.has(current)){seen.add(current);current=r.threadReplacements[current];}return current;}
 function names(r:Record){return {shell:`smaartex-ws-${r.id}-shell`,agent:`smaartex-ws-${r.id}-agent`,shellNet:`smaartex-ws-${r.id}-shell`,agentNet:`smaartex-ws-${r.id}-agent`};}
 function auth(req:any){const actual=Buffer.from((req.headers.authorization||'').replace(/^Bearer /,''));const expected=Buffer.from(key);if(actual.length!==expected.length||!timingSafeEqual(actual,expected))fail('Unauthorized',401);}
 app.addHook('onRequest',async(req:any)=>{
@@ -109,8 +110,14 @@ async function ensureRunning(r:Record,explicit=false){return serial(async()=>{
     try{for(const role of ['shell','agent'] as const){await createContainer(r,role);const c=docker.getContainer(n[role]);if(!(await c.inspect()).State.Running)await c.start();}}
     catch(error){for(const name of [n.shell,n.agent]){const c=await inspect(name);if(c?.State.Running)await docker.getContainer(name).stop({t:5}).catch(()=>{});}throw error;}
   }
+  await sweepArchiveArtifacts(r);
   r.lastActiveAt=new Date().toISOString();await persist();return {status:'running'};
 });}
+function archiveArtifactDirectory(r:Record){return path.join(root,'workspaces',r.id,'agent-home','.cache','smaartex','archive-summary');}
+async function sweepArchiveArtifacts(r:Record){
+  const dir=archiveArtifactDirectory(r);await fs.mkdir(dir,{recursive:true,mode:0o700});await fs.chown(dir,1000,1000);
+  for(const name of await fs.readdir(dir)){if(!/^[0-9a-f-]{36}\.txt(?:\.tmp)?$/.test(name))continue;const file=path.join(dir,name);const stat=await fs.lstat(file).catch(()=>null);if(!stat||!stat.isFile()||stat.isSymbolicLink()||Date.now()-stat.mtimeMs>60*60*1000)await fs.rm(file,{force:true});}
+}
 async function stop(r:Record,reason:'manual'|'idle'='manual'){return serial(async()=>{if(reason==='idle'&&(await status(r)).busy)return {status:'running',skipped:'busy'};r.manualStopped=r.manualStopped===true||reason==='manual';await persist();agents.get(r.id)?.close(1008,'Workspace stopped');agents.delete(r.id);for(const stream of terminals.get(r.id)||[]){stream.smaartexPeer?.close(1008,'Workspace stopped');stream.destroy();}terminals.delete(r.id);for(const name of [names(r).shell,names(r).agent]){const s=await inspect(name);if(s?.State.Running)await docker.getContainer(name).stop({t:15});}return {status:'stopped'};});}
 async function setAgentAccess(r:Record,readOnly:boolean){
   await ensureRunning(r);
@@ -146,7 +153,7 @@ async function readyAgent(r:Record){
   if(initializing.has(r.id))return initializing.get(r.id)!;
   const version=await command(r,['codex','--version'],undefined,'agent');const actual=version.stdout.trim().match(/^codex-cli (\d+\.\d+\.\d+)$/)?.[1];if(version.code!==0||!actual||(r.codexVersion&&r.codexVersion!==actual))fail('Unexpected Codex runtime version',409);r.codexVersion=actual;
   if(agents.get(r.id)?.ready)return agents.get(r.id)!;if(initializing.has(r.id))return initializing.get(r.id)!;
-  const operation=(async()=>{const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans,{saved:r.threadContextUsage,onUpdate:async(id,usage)=>{r.threadContextUsage??={};if(usage)r.threadContextUsage[id]=usage;else delete r.threadContextUsage[id];await persist();}});bridge.version=actual;bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));agents.set(r.id,bridge);try{await bridge.start(p.files.length>0);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
+  const operation=(async()=>{r.threadContextUsage={};await persist();const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans,{saved:{},onUpdate:async(id,usage)=>{r.threadContextUsage??={};if(usage)r.threadContextUsage[id]=usage;else delete r.threadContextUsage[id];await persist();}});bridge.version=actual;bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));agents.set(r.id,bridge);try{await bridge.start(false);return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
 }
 async function availableCleanModels(bridge:CodexBridge){
   const models:CatalogModel[]=[],seen=new Set<string>();let cursor:string|undefined;
@@ -156,7 +163,9 @@ async function availableCleanModels(bridge:CodexBridge){
     models.push(...page.data);cursor=page.nextCursor||undefined;
     if(cursor){if(seen.has(cursor)||seen.size>=100)fail('Codex model catalog pagination failed',409);seen.add(cursor);}
   }while(cursor);
-  return cleanModelCatalog(models);
+  const catalog=cleanModelCatalog(models);
+  for(const id of ['gpt-6-astra','gpt-6-luna']){const model=catalog.find(m=>m.model===id);if(!model)fail(`Required model ${id} is unavailable`,409);if(!model.supportedReasoningEfforts?.some((e:any)=>e.reasoningEffort==='medium'))fail(`Required model ${id} does not support medium reasoning`,409);}
+  return catalog;
 }
 app.post('/workspaces/:id/create',async(req:any)=>{
   const id=uuid(req.params.id),ownerId=uuid(req.body?.ownerId);
@@ -171,6 +180,8 @@ app.post('/workspaces/:id/activity',async(req:any)=>{const r=record(req.params.i
 app.delete('/workspaces/:id',async(req:any)=>{const r=record(req.params.id);await stop(r);r.deletedAt=new Date().toISOString();await persist();return {quarantined:true};});
 app.post('/workspaces/:id/restore',async(req:any)=>{const r=record(req.params.id,true);delete r.deletedAt;await persist();return {restored:true};});
 app.get('/health',async()=>({ok:true,codexUpdates:await readReleases(root),maxRunning,memoryPerContainerMiB:memory/1024/1024,workspaces:await Promise.all(registry.filter(r=>!r.deletedAt).map(status)),disk:await fs.statfs(root).then(s=>({availableBytes:s.bavail*s.bsize,totalBytes:s.blocks*s.bsize,warning:s.bavail*s.bsize<5*1024*1024*1024}))}));
+app.post('/workspaces/:id/codex/archive-artifacts',async(req:any)=>{const r=record(req.params.id);const v=z.object({artifactId:z.string().uuid(),text:z.string().min(1).max(2_500_000)}).strict().parse(req.body);await ensureRunning(r);const dir=archiveArtifactDirectory(r),file=path.join(dir,`${v.artifactId}.txt`);await fs.mkdir(dir,{recursive:true,mode:0o700});await fs.chown(dir,1000,1000);const tmp=file+'.tmp';await fs.writeFile(tmp,v.text,{mode:0o400});await fs.chown(tmp,1000,1000);await fs.rename(tmp,file);return {artifactId:v.artifactId,path:`/home/dev/.cache/smaartex/archive-summary/${v.artifactId}.txt`};});
+app.delete('/workspaces/:id/codex/archive-artifacts/:artifactId',async(req:any)=>{const r=record(req.params.id);const id=z.string().uuid().parse(req.params.artifactId);await fs.rm(path.join(archiveArtifactDirectory(r),`${id}.txt`),{force:true});return {ok:true};});
 app.put('/runtime/update-timezones',async(req:any)=>{
   if(!Array.isArray(req.body?.users))fail('Invalid timezones');
   for(const u of req.body.users){if(!validTimezone(u.timezone))continue;for(const r of registry.filter(r=>r.ownerId===u.id))r.timezone=u.timezone;}
@@ -246,11 +257,18 @@ registerWorkflowRoutes(app,{root,record,ensureRunning,command,busy:(id:string)=>
 app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params.id),async()=>{
   const r=record(req.params.id),method=req.body?.method,input=req.body?.params||{};
   if(!['thread/start','thread/list','thread/read','thread/resume','thread/archive','turn/start','turn/interrupt','model/list','runtime/audit','runtime/respond'].includes(method))fail('Codex operation is not permitted',403);
-  if(method!=='thread/start'&&method!=='thread/list'&&method!=='model/list'&&method!=='runtime/audit'&&(!r.threads.includes(input.threadId)))fail('Thread not found',404);
+  if(typeof input.threadId==='string')input.threadId=resolveThreadReplacement(r,input.threadId);
+  if(Object.hasOwn(input,'mode'))fail('Поле mode больше не поддерживается. Используйте planning.',400);
+  const archivedRead=method==='thread/read'&&input.archiveRead===true;
+  if(['thread/resume','turn/start','runtime/respond'].includes(method)&&r.archivedThreads?.includes(input.threadId))fail('Archived conversations are read-only; continue in a new chat',409);
+  if(method!=='thread/start'&&method!=='thread/list'&&method!=='model/list'&&method!=='runtime/audit'&&!archivedRead&&(!r.threads.includes(input.threadId)))fail('Thread not found',404);
   // A legacy session can persist a model-specific tool backend. Never relabel
   // it or implicitly migrate it; its history remains readable/archivable.
   const previousModel=method==='thread/resume'||method==='turn/start'?requireVerifiedThreadModel(r.threadModels?.[input.threadId]):undefined;
-  if(['thread/start','thread/resume','turn/start'].includes(method))await setAgentAccess(r,conversationMode(input.mode,method==='thread/start'?'discuss':'execute')!=='execute');
+  if(['thread/start','thread/resume','turn/start'].includes(method)&&('model' in input||'effort' in input))fail('Model and reasoning overrides are disabled by server policy',400);
+  if(input.planning!==undefined&&typeof input.planning!=='boolean')fail('planning must be a boolean',400);
+  const planning=input.planning??false;
+  if(['thread/start','thread/resume','turn/start'].includes(method))await setAgentAccess(r,planning);
   const bridge=await readyAgent(r);let params:any={};
   if(method==='runtime/respond')return bridge.respond(input.threadId,String(input.requestId),input.answers);
   if(method==='runtime/audit')return bridge.audit();
@@ -260,9 +278,9 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params
     if(method==='model/list')return {data:catalog,nextCursor:null,codexVersion:bridge.version,updatedAt:new Date().toISOString(),stale:false};
     // A model switch is applied explicitly by turn/start. Native resume of an
     // already loaded thread is read-only and must retain its actual model.
-    if(method==='thread/resume'&&input.model!==undefined&&selectCleanModel(catalog,input.model)!==previousModel)fail('Resume keeps the session model; change the model on the next turn or create a new session',409);
-    selectedModel=method==='thread/resume'?previousModel:selectCleanModel(catalog,input.model===undefined?previousModel:input.model);
-    if(method==='turn/start')effort=selectEffort(catalog.find(m=>m.model===selectedModel)!,input.effort);
+    const fixed=method==='thread/resume'?previousModel:'gpt-6-astra';
+    selectedModel=selectCleanModel(catalog,fixed);
+    effort='medium';
   }
   if(method==='thread/start'||method==='thread/resume'){await bridge.audit();params={cwd:'/workspace',approvalPolicy:'never',sandbox:'danger-full-access',developerInstructions:'',model:selectedModel,...(method==='thread/resume'?{threadId:input.threadId}:{})};}
   if(method==='thread/list')params={limit:100,cwd:'/workspace',archived:false};
@@ -272,10 +290,10 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params
   if(method==='turn/start'){
     if(bridge.busy)fail('A Codex turn is already running',409);
     if(isWorkflowBusy(r.id))fail('Дождитесь завершения операции Git',409);
-    const mode=conversationMode(input.mode);
+    conversationMode(input.mode);
     const prompt=typeof input.text==='string'?input.text:Array.isArray(input.input)?input.input.filter((x:any)=>x.type==='text'&&typeof x.text==='string').map((x:any)=>x.text).join('\n'):'';
     if(!prompt.trim()||prompt.length>100000)fail('Provide a prompt of 1 to 100000 characters');bridge.busy=true;try{await bridge.audit();}catch(error){bridge.busy=false;throw error;}
-    params={threadId:input.threadId,input:[{type:'text',text:prompt,text_elements:[]}],model:selectedModel,...(effort?{effort}:{}),...modeSettings(mode,selectedModel!,effort)};bridge.busy=true;
+    params={threadId:input.threadId,input:[{type:'text',text:prompt,text_elements:[]}],model:selectedModel,effort:'medium',...modeSettings('discussion',selectedModel!,'medium',planning)};bridge.busy=true;
   }
   let result;try{result=await bridge.call(method,params);}catch(e:any){
     if(method==='turn/start')bridge.busy=false;
@@ -283,7 +301,7 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params
       if(method==='thread/archive'){await bridge.forgetContextUsage(input.threadId);r.threads=r.threads.filter(id=>id!==input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];if(r.freshThreads)delete r.freshThreads[input.threadId];bridge.freshThreads.delete(input.threadId);await persist();return {archived:true,empty:true};}
       if(method==='thread/read'||method==='thread/resume')fail('This empty thread has no saved history after runtime restart; create a new session',409);
     }
-    if(method==='turn/start'&&conversationMode(input.mode)!=='execute'&&/sandbox|permission|read.?only|collaboration/i.test(e.message||''))fail('Не удалось применить режим только для чтения. Ход не запущен.',409);
+    if(method==='turn/start'&&planning&&/sandbox|permission|read.?only|collaboration/i.test(e.message||''))fail('Не удалось применить режим только для чтения. Ход не запущен.',409);
     throw e;
   }
   if(selectedModel){
@@ -292,12 +310,12 @@ app.post('/workspaces/:id/codex/rpc',async(req:any)=>codexSerial(uuid(req.params
     if(threadId){r.threadModels??={};r.threadModels[threadId]=selectedModel;}
     result.model=selectedModel;
   }
-  if(result.replacedThreadId){const old=result.replacedThreadId;const replacement=result.thread.id;r.freshThreads??={};delete r.freshThreads[old];r.freshThreads[replacement]=result;r.threads=r.threads.filter(id=>id!==old);if(r.threadModels)delete r.threadModels[old];}
+  if(result.replacedThreadId){const old=result.replacedThreadId;const replacement=result.thread.id;r.freshThreads??={};delete r.freshThreads[old];r.freshThreads[replacement]=result;r.threads=r.threads.filter(id=>id!==old);r.threadReplacements??={};for(const key of Object.keys(r.threadReplacements))if(r.threadReplacements[key]===old)r.threadReplacements[key]=replacement;r.threadReplacements[old]=replacement;if(r.threadModels)delete r.threadModels[old];await persist();}
   if((method==='thread/start'||method==='thread/resume')&&result.thread?.id&&!r.threads.includes(result.thread.id)){r.threads.push(result.thread.id);await persist();}
-  if(method==='thread/list')result.data=(result.data||[]).filter((x:any)=>r.threads.includes(x.id));
+  if(method==='thread/list')result.data=(result.data||[]).filter((x:any)=>r.threads.includes(x.id)&&!r.archivedThreads?.includes(x.id));
   if(method==='thread/start'&&result.thread?.id){r.freshThreads??={};r.freshThreads[result.thread.id]=result;}
   if((method==='turn/start'||method==='thread/archive')&&r.freshThreads)delete r.freshThreads[input.threadId];
-  if(method==='thread/archive'){r.threads=r.threads.filter(id=>id!==input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];if(r.threadPlans)delete r.threadPlans[input.threadId];bridge.plans.delete(input.threadId);}
+  if(method==='thread/archive'){r.archivedThreads??=[];if(!r.archivedThreads.includes(input.threadId))r.archivedThreads.push(input.threadId);if(r.threadModels)delete r.threadModels[input.threadId];if(r.threadPlans)delete r.threadPlans[input.threadId];bridge.plans.delete(input.threadId);await persist();}
   if(method==='thread/read'&&result.thread){
     if(Array.isArray(result.thread.turns))result.thread.turns=bridge.reconcileTurns(input.threadId,result.thread.turns);
     const saved=[...(result.thread.turns||[])].reverse().flatMap((turn:any)=>[...(turn.items||[])].reverse()).find((item:any)=>item.type==='plan'||item.type==='agentMessage'&&/<proposed_plan>/.test(item.text||''));
@@ -329,4 +347,5 @@ for(const r of registry)if(r.update?.state==='applying'||r.update?.state==='prep
 await app.listen({host:'0.0.0.0',port:Number(process.env.PORT||3002)});
 async function reconcile(){for(const r of registry.filter(r=>!r.deletedAt)){try{if((await inspect(names(r).shell))?.State.Running)for(const role of ['shell','agent'] as const)await ensureNetwork(r,role);}catch{/* Services may still be starting; next operation and interval retry. */}}}
 void serial(reconcile);setInterval(()=>{void serial(reconcile);},60000).unref();
+setInterval(()=>{void Promise.allSettled(registry.filter(r=>!r.deletedAt).map(sweepArchiveArtifacts));},10*60*1000).unref();
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{for(const a of agents.values())a.close();void app.close().then(()=>process.exit(0));});

@@ -1,4 +1,4 @@
-export type ChatMode = "discuss" | "plan" | "execute";
+export type ChatMode = "discussion";
 export type PlanStep = { step: string; status: "pending" | "inProgress" | "completed" };
 export type ChatMessage = {
   id: string;

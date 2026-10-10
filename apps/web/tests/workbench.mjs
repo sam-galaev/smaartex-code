@@ -11,9 +11,14 @@ const errors = [], requests = [], sockets = new Set();
 page.on('pageerror', (e) => errors.push(e.message));
 const workspace = { id: 'test-project', name: 'Smaartex Studio', status: 'running', preview_port: 3000, idle_sleep: true };
 const threads = [
-  { id: 'session-one', codex_thread_id: 'codex-one', title: 'Главная страница', mode: 'discuss', draft: '', review_drafts: [], turns: [] },
-  { id: 'session-two', codex_thread_id: 'codex-two', title: 'Обсуждение дизайна', mode: 'plan', draft: 'Сохранившийся черновик', review_drafts: [], turns: [] },
+  { id: 'session-one', codex_thread_id: 'codex-one', title: 'Главная страница', planning: false, draft: '', review_drafts: [], turns: [] },
+  { id: 'session-two', codex_thread_id: 'codex-two', title: 'Обсуждение дизайна', planning: true, draft: 'Сохранившийся черновик', review_drafts: [], turns: [] },
 ];
+const archives = [{ id: 'legacy-archive', title: 'Архив до смены политики', policy_version: 0 }, { id: 'empty-archive', title: 'Пустой архив', policy_version: 0 }];
+const archivedThreads = {
+  'legacy-archive': { id: 'legacy-archive', codex_thread_id: 'native-legacy', title: 'Архив до смены политики', archived: true, turns: [{ id: 'old-turn', status: 'completed', items: [{ id: 'old-user', type: 'userMessage', text: 'Старый запрос из архива' }, { id: 'old-answer', type: 'agentMessage', text: 'Старый ответ только для чтения' }] }] },
+  'empty-archive': { id: 'empty-archive', codex_thread_id: 'native-empty', title: 'Пустой архив', archived: true, turns: [] },
+};
 let changes = { isRepo: true, branch: 'main', remote: 'https://github.com/example/studio.git', revision: 'revision-1', files: [{ path: 'README.md', status: 'M', staged: false, unstaged: true, untracked: false, additions: 1, deletions: 1 }] };
 let preview = { command: '', suggestedCommand: 'npm run dev -- --hostname 0.0.0.0 --port 3000', target: 'shell', port: 3000, status: 'stopped', log: '', managed: false };
 let fileContent = '# Original\n', sequence = 0;
@@ -34,11 +39,11 @@ await page.route('**/api/**', async (route) => {
   const base = `/api/workspaces/${workspace.id}`;
   if (path === base) return reply({ workspace });
   if (path === `${base}/policy`) return reply({ files: [], approved: true });
-  if (path === `${base}/codex/models`) return reply({ catalogIdentity: 'fixture', models: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'Test model', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }], defaultReasoningEffort: 'medium' }] });
   if (path === `${base}/codex/threads`) return reply({ threads });
+  if (path === `${base}/codex/archives`) return reply({ archives });
   const threadId = path.match(/\/codex\/threads\/([^/]+)$/)?.[1];
   if (threadId) {
-    const thread = threads.find((t) => t.id === threadId);
+    const thread = threads.find((t) => t.id === threadId) || archivedThreads[threadId];
     if (method === 'PATCH') { Object.assign(thread, body); if (body.reviewDrafts) thread.review_drafts = body.reviewDrafts; }
     return reply({ thread });
   }
@@ -74,8 +79,23 @@ try {
   await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
   assert.equal(await page.getByLabel('Задача для Codex').inputValue(), 'Черновик первой сессии');
   assert.equal(await page.locator('.workbench-terminal-toggle').getAttribute('aria-expanded'), 'false');
-  assert.equal(await page.locator('.workbench-sessions .thread-row').count(), 2);
+  await page.getByText('GPT-6 Astra · medium', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Модель Codex').count(), 0);
+  assert.equal(await page.getByLabel('Уровень рассуждения').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Планирование' }).getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('.workbench-sessions .thread-row').count(), 4);
   assert.equal(await page.locator('.workbench-chat .thread-row').count(), 0);
+  await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Планирование' }).getAttribute('aria-pressed'), 'true');
+  await page.getByRole('button', { name: 'Архив до смены политики', exact: true }).click();
+  await page.getByText('Старый ответ только для чтения', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Задача для Codex').isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Планирование' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Выполнить план' }).count(), 0);
+  await page.getByRole('button', { name: 'Пустой архив', exact: true }).click();
+  assert.equal(await page.getByLabel('Задача для Codex').isDisabled(), true);
+  assert.equal(await page.locator('.prompt-hints').count(), 0);
+  await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
 
   await page.getByRole('button', { name: 'Добавить README.md в коммит', exact: true }).click();
   await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).waitFor({ state: 'visible' });

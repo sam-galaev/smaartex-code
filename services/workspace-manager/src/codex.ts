@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto';
 import type {SavedPlan} from '../../../packages/shared/workflow.ts';
 import type {ThreadTokenUsageUpdatedNotification} from '../../../packages/codex-protocol/generated/ThreadTokenUsageUpdatedNotification.ts';
 import {isContextUsage,measureContextUsage,type ContextUsage} from '../../../packages/shared/context-usage.ts';
+import {SUBAGENT_DEVELOPER_INSTRUCTIONS} from '../../../packages/shared/workflow.ts';
 
 const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','artifact','realtime_conversation'];
 
@@ -182,6 +183,7 @@ export class CodexBridge {
   async audit() {
     const effective=await this.call('config/read',{cwd:'/workspace',includeLayers:false});
     const config=effective.config;
+    if(config?.model_context_window!==500000||config?.model_auto_compact_token_limit!==400000)throw new Error('Privacy policy violation: context limits differ from managed policy');
     if(!config || !['live','cached'].includes(config.web_search) || config.memories?.use_memories!==false || config.memories?.generate_memories!==false)throw new Error('Privacy policy violation: effective memory/search configuration');
     // Model metadata can enable V2 agents even with both multi-agent features off.
     // app-server's HostSkillProvider also bypasses skip_host_skill_discovery.
@@ -199,7 +201,11 @@ export class CodexBridge {
     if(enforced.allowBrowserAndComputerUse!==false||enforced.allowAppshots!==false||enforced.allowRemoteControl!==false||enforced.modelProvider!=='smaartex_chatgpt'||!enforced.allowedWebSearchModes?.includes('live'))throw new Error('Privacy policy violation: enforced capabilities');
     const effectiveFeatures=await this.call('experimentalFeature/list',{limit:300});
     for(const name of prohibited){if(enforced.featureRequirements?.[name]!==false)throw new Error('Privacy policy violation: unmanaged feature '+name);const observed=effectiveFeatures.data?.find((x:any)=>x.name===name);if(!observed||observed.enabled!==false)throw new Error('Privacy policy violation: active or unknown feature '+name);}
-    for(const name of ['multi_agent','multi_agent_v2','code_mode','code_mode_host','code_mode_only'])if(config.features?.[name]!==true||enforced.featureRequirements?.[name]!==true||effectiveFeatures.data?.find((x:any)=>x.name===name)?.enabled!==true)throw new Error('Runtime capability unavailable: '+name);
+    if(config.features?.multi_agent!==true||enforced.featureRequirements?.multi_agent!==true||effectiveFeatures.data?.find((x:any)=>x.name==='multi_agent')?.enabled!==true)throw new Error('Runtime capability unavailable: multi_agent');
+    const agentV2=config.features?.multi_agent_v2;
+    if(agentV2?.enabled!==true||agentV2?.max_concurrent_threads_per_session!==4||agentV2?.wait_agent_enabled!==true||agentV2?.expose_spawn_agent_model_overrides!==true||agentV2?.subagent_developer_instructions!==SUBAGENT_DEVELOPER_INSTRUCTIONS||enforced.featureRequirements?.multi_agent_v2!==true||effectiveFeatures.data?.find((x:any)=>x.name==='multi_agent_v2')?.enabled!==true)throw new Error('Runtime capability unavailable: fixed Luna child instructions');
+    for(const name of ['code_mode','code_mode_host','code_mode_only'])if(config.features?.[name]!==true||enforced.featureRequirements?.[name]!==true||effectiveFeatures.data?.find((x:any)=>x.name===name)?.enabled!==true)throw new Error('Runtime capability unavailable: '+name);
+    if(config.features?.default_mode_request_user_input!==true||enforced.featureRequirements?.default_mode_request_user_input!==true||effectiveFeatures.data?.find((x:any)=>x.name==='default_mode_request_user_input')?.enabled!==true)throw new Error('Runtime capability unavailable: question tools');
     if(effectiveFeatures.data?.find((x:any)=>x.name==='skip_host_skill_discovery')?.enabled!==true)throw new Error('Privacy policy violation: skill discovery active');
     return {verified:true,forbiddenFeatures:prohibited.length,mcpServers:0,enabledSkills:0};
   }

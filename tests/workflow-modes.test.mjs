@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {CodexBridge} from '../services/workspace-manager/src/codex.ts';
-import {conversationMode,modeSettings} from '../packages/shared/workflow.ts';
+import {conversationMode,modeSettings,rejectLegacyMode,rejectModelOverrides} from '../packages/shared/workflow.ts';
 import {SessionLock} from '../services/workspace-manager/src/session-lock.ts';
 
 function bridge() {
@@ -15,22 +15,26 @@ function ask(instance,id,threadId,turnId) {
   return `${instance.epoch}:${id}`;
 }
 
-test('mode transitions always replace sticky sandbox and collaboration settings',()=>{
-  assert.equal(conversationMode(undefined),'execute');
-  assert.equal(conversationMode(undefined,'discuss'),'discuss');
-  assert.throws(()=>conversationMode('danger-full-access'),/Неизвестный/);
-  for(const mode of ['discuss','plan']){
-    const settings=modeSettings(mode,'model-a','high');
+test('planning is a preference; root role, fixed model, and permissions are explicit every turn',()=>{
+  assert.equal(conversationMode(undefined),'discussion');
+  assert.throws(()=>conversationMode('plan'),/mode больше не поддерживается/);
+  for(const planning of [false,true]){
+    const settings=modeSettings('discussion','gpt-6-astra','medium',planning);
     assert.deepEqual(settings.sandboxPolicy,{type:'externalSandbox',networkAccess:'enabled'});
     assert.equal(settings.approvalPolicy,'never');
-    assert.equal(settings.collaborationMode.settings.model,'model-a');
+    assert.equal(settings.collaborationMode.settings.model,'gpt-6-astra');
+    assert.equal(settings.collaborationMode.settings.reasoning_effort,'medium');
+    assert.match(settings.collaborationMode.settings.developer_instructions,/Never read project files/);
+    if(planning){assert.match(settings.collaborationMode.settings.developer_instructions,/<proposed_plan>/);assert.match(settings.collaborationMode.settings.developer_instructions,/<archive_summary>/);}else assert.doesNotMatch(settings.collaborationMode.settings.developer_instructions,/<proposed_plan>/);
+    assert.equal(settings.collaborationMode.mode,planning?'plan':'default');
   }
-  assert.equal(modeSettings('plan','model-a').collaborationMode.mode,'plan');
-  const restored=modeSettings('execute','model-b','low');
-  assert.deepEqual(restored.sandboxPolicy,{type:'externalSandbox',networkAccess:'enabled'});
-  assert.equal(restored.collaborationMode.mode,'default');
-  assert.equal(restored.collaborationMode.settings.developer_instructions,null);
-  assert.equal(restored.collaborationMode.settings.reasoning_effort,'low');
+});
+
+test('browser/server policy rejects old mode and arbitrary model/effort fields',()=>{
+  assert.doesNotThrow(()=>rejectLegacyMode({planning:true}));
+  assert.doesNotThrow(()=>rejectModelOverrides({planning:false}));
+  for(const mode of ['discuss','plan','execute'])assert.throws(()=>rejectLegacyMode({mode}),e=>e.statusCode===400&&/planning/.test(e.message));
+  for(const field of [{model:'gpt-6-luna'},{effort:'max'},{model:'gpt-6-astra',effort:'low'}])assert.throws(()=>rejectModelOverrides(field),e=>e.statusCode===400&&/gpt-6-astra medium/.test(e.message));
 });
 
 test('questions are scoped to session and turn; parent completion preserves child questions',()=>{

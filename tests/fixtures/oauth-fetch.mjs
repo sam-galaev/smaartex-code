@@ -22,11 +22,16 @@ globalThis.fetch=async(input,options={})=>{
  if(url==='https://auth.openai.com/api/accounts/oauth/revoke'){const q=new URLSearchParams(options.body);if(q.get('token')===currentRefresh){revocations++;currentRefresh='revoked';}return new Response(null,{status:200});}
  if(url==='https://api.openai.com/v1/models')return response({object:'list',data:[],fixture:{refreshCount,revocations,canceledStreams,authorizationPresent:!!options.headers.Authorization}});
  if(url==='https://api.openai.com/v1/responses'){
-  const model=JSON.parse(options.body).model;
-  if(model==='fixture-json-labelled-sse')return new Response('event: response.output_item.done\ndata: '+JSON.stringify({type:'response.output_item.done',item:{type:'function_call',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"message":"text task"}'}})+'\n\n',{status:200,headers:{'Content-Type':'application/json'}});
-  if(model==='fixture-rate-limit')return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
-  if(model==='fixture-stream-quota'||model==='fixture-stream-rate'){
-   const type=model==='fixture-stream-quota'?'usage_limit_exceeded':'rate_limit_exceeded';
+  const body=JSON.parse(options.body),model=body.model,prompt=JSON.stringify(body.input||[]);
+  if(model!=='gpt-6-astra'&&model!=='gpt-6-luna')throw new Error('Fixture accepts only fixed runtime model names');
+  if(prompt.includes('test-fixture:alias')){
+   const item={id:'fixture-child-call',type:'function_call',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"message":"text task","model":"gpt-6-luna","reasoning_effort":"medium","fork_turns":"none"}'};
+   const events=[{type:'response.output_item.added',item:{...item,arguments:''}},{type:'response.output_item.done',item},{type:'response.completed',response:{output:[item]}}];
+   return new Response(events.map(event=>'event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n').join(''),{status:200,headers:{'Content-Type':'application/json'}});
+  }
+  if(prompt.includes('test-fixture:rate-limit'))return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
+  if(prompt.includes('fixture-stream-quota')||prompt.includes('fixture-stream-rate')){
+   const type=prompt.includes('fixture-stream-quota')?'usage_limit_exceeded':'rate_limit_exceeded';
    const event={type:'response.failed',response:{status:'failed',error:{code:type,message:'Fixture private error text must never enter safe status.',retry_after:1}}};
    const bytes=new TextEncoder().encode(`event: response.failed\r\ndata: ${JSON.stringify(event)}\r\n\r\n`);
    return new Response(new ReadableStream({start(controller){for(let i=0;i<bytes.length;i+=7)controller.enqueue(bytes.slice(i,i+7));controller.close();}}),{status:200,headers:{'Content-Type':'text/event-stream'}});

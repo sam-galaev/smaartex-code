@@ -12,7 +12,7 @@
     "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs",
     "test:runtime": "node --test tests/codex-runtime.test.mjs tests/privacy-codex.test.mjs",
     "test:rollout": "node --test tests/updater-runtime.test.mjs",
-    "test:workflow": "node --import tsx --test tests/workflow-*.test.mjs tests/context-usage.test.mjs && node --test tests/chat-state.test.mjs"
+    "test:workflow": "node --import tsx --test tests/workflow-*.test.mjs tests/archive-transfer.test.mjs tests/context-usage.test.mjs && node --test tests/chat-state.test.mjs"
   },
   "dependencies": {
     "fastify": "5.12.5",

@@ -10,7 +10,7 @@ const origin = 'http://127.0.0.1:8080';
 const base = `/api/workspaces/${workspace}`;
 const startedAt = new Date().toISOString();
 const marker = `UI_CODEX_LIVE_${Date.now()}`;
-const prompt = `Browser acceptance ${marker}. Create only /workspace/ui-codex-live.txt containing exactly ${marker} and a newline. Do not change any other files or Git state. Then reply with exactly ${marker}.`;
+const prompt = `Browser acceptance ${marker}. Delegate to one child using gpt-6-luna, medium reasoning, and fork_turns none. Have Luna create only /workspace/ui-codex-live.txt containing exactly ${marker} and a newline. Do not change other files or Git state. Return a brief report naming the file and marker; no source or logs.`;
 const checks = [];
 const browser = await chromium.launch({
   executablePath: '/root/.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell',
@@ -68,10 +68,11 @@ try {
   await page.goto(`${origin}/workspaces/${workspace}`);
   await page.getByLabel('Задача для Codex').waitFor();
   await page.waitForFunction(() => document.querySelector('.codex-heading .tiny-dot.green'));
-  await page.waitForFunction(() => document.querySelector('[aria-label="Модель Codex"]')?.value === 'gpt-5.5', null, { timeout: 60000 });
-  assert.equal(await page.getByLabel('Модель Codex').inputValue(), 'gpt-5.5');
+  await page.getByText('GPT-6 Astra · medium', { exact: true }).waitFor({ timeout: 60000 });
+  assert.equal(await page.getByLabel('Модель Codex').count(), 0);
+  assert.equal(await page.getByLabel('Уровень рассуждения').count(), 0);
   await page.getByTitle('Новая сессия', { exact: true }).click();
-  pass('UI-CODEX-MODEL', 'Authenticated acceptance-a browser connected to real Codex websocket; new session defaults to gpt-5.5');
+  pass('UI-CODEX-MODEL', 'Authenticated acceptance-a browser connected to real Codex websocket; new root session is fixed to GPT-6 Astra · medium');
   await page.evaluate(() => {
     window.__codexLiveStreaming = false;
     window.__codexLiveObserver = new MutationObserver(() => {
@@ -129,6 +130,6 @@ try {
   }
   await context.close();
   await browser.close();
-  fs.writeFileSync('/opt/smaartex-code/tests/browser-codex-live-evidence.json', JSON.stringify({ startedAt, finishedAt: new Date().toISOString(), model: 'gpt-5.5', workspace, checks }, null, 2) + '\n');
+  fs.writeFileSync('/opt/smaartex-code/tests/browser-codex-live-evidence.json', JSON.stringify({ startedAt, finishedAt: new Date().toISOString(), model: 'gpt-6-astra', workspace, checks }, null, 2) + '\n');
 }
 process.exitCode = failed ? 1 : 0;

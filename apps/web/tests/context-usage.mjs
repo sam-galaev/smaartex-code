@@ -9,8 +9,8 @@ const errors=[],sockets=new Set();let sequence=0,epoch='fixture-1',holdRead=null
 page.on('pageerror',error=>errors.push(error.message));
 const workspace={id:'test-project',name:'Context fixture',status:'running',idle_sleep:true};
 const threads=[
-  {id:'session-one',codex_thread_id:'native-one',title:'Первая сессия',mode:'discuss',draft:'',turns:[]},
-  {id:'session-two',codex_thread_id:'native-two',title:'Вторая сессия',mode:'discuss',draft:'',turns:[]},
+  {id:'session-one',codex_thread_id:'native-one',title:'Первая сессия',planning:false,draft:'',turns:[]},
+  {id:'session-two',codex_thread_id:'native-two',title:'Вторая сессия',planning:false,draft:'',turns:[]},
 ];
 const usage=(usedTokens,revision,contextWindow=1000)=>({usedTokens,contextWindow,revision,turnId:'fixture-turn',updatedAt:'2026-10-09T12:00:00.000Z'});
 function emit(threadId,measurement,rootThreadId=threadId) {
@@ -34,8 +34,8 @@ await page.route('**/api/**',async route=>{
   const base=`/api/workspaces/${workspace.id}`;
   if(path===base)return reply({workspace});
   if(path===`${base}/policy`)return reply({files:[],approved:true});
-  if(path===`${base}/codex/models`)return reply({catalogIdentity:'fixture',models:[{id:'fixture',model:'fixture',displayName:'Test model',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'medium'}],defaultReasoningEffort:'medium'}]});
   if(path===`${base}/codex/threads`)return reply({threads});
+  if(path===`${base}/codex/archives`)return reply({archives:[]});
   const thread=threads.find(thread=>path===`${base}/codex/threads/${thread.id}`);
   if(thread){
     if(method==='PATCH')Object.assign(thread,request.postDataJSON());

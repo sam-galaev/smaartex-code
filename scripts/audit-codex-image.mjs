@@ -8,13 +8,18 @@ import {CodexBridge} from '../services/workspace-manager/src/codex.ts';
 import {validateResponseRequest} from '../services/auth-broker/policy.mjs';
 import {cleanModelCatalog} from '../packages/shared/clean-models.ts';
 
+function declarationShape(body){
+  const summarize=tools=>(tools||[]).map(tool=>tool.type==='namespace'?{type:tool.type,name:tool.name,tools:summarize(tool.tools)}:{type:tool.type,name:tool.name||null});
+  return {topLevel:summarize(body.tools),additionalTools:(body.input||[]).filter(item=>item.type==='additional_tools').map(item=>summarize(item.tools))};
+}
+
 export async function auditImage(image) {
   const docker=new Docker(),dir=await fs.mkdtemp(path.join(os.tmpdir(),'smaartex-candidate-'));
   const captured=new Map();let bridge,container;
   const server=http.createServer(async(req,res)=>{
     const chunks=[];for await(const c of req)chunks.push(c);
     if(req.method==='POST'){
-      try {const body=JSON.parse(Buffer.concat(chunks));let result;try{result={ok:true,tools:validateResponseRequest(body).toolNames};}catch(e){result={ok:false,reason:e.message};}captured.set(body.model,result);}catch{}
+      try {const body=JSON.parse(Buffer.concat(chunks));let result;try{const fixed=['gpt-6-astra','gpt-6-luna'].includes(body.model),checked=validateResponseRequest(body,{requireFixedModel:fixed});result={ok:true,tools:checked.toolNames,...(fixed?{declarations:declarationShape(checked.body)}:{})};}catch(e){result={ok:false,reason:e.message};}captured.set(body.model,result);}catch{}
     }
     res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'Candidate capture: inference intentionally disabled',type:'test_capture'}}));
   });
