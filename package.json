@@ -9,10 +9,13 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs",
+    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs tests/egress-policy.test.mjs tests/firewall-refresh.test.mjs",
     "test:runtime": "node --test tests/codex-runtime.test.mjs tests/privacy-codex.test.mjs",
     "test:rollout": "node --test tests/updater-runtime.test.mjs",
-    "test:workflow": "node --import tsx --test tests/workflow-*.test.mjs tests/archive-transfer.test.mjs tests/context-usage.test.mjs && node --test tests/chat-state.test.mjs"
+    "test:workflow": "node --import tsx --test tests/workflow-*.test.mjs tests/archive-transfer.test.mjs tests/context-usage.test.mjs && node --test tests/chat-state.test.mjs",
+    "test:runtime-environment": "node --import tsx --test tests/runtime-environment.test.mjs tests/runtime-codex-config.test.mjs",
+    "test:capabilities": "node --import tsx --test tests/package-*.test.mjs tests/workspace-packages.test.mjs tests/runtime-images.test.mjs tests/runtime-environment.test.mjs tests/runtime-codex-config.test.mjs docker/workspace/tests/browser-capture.test.mjs && python3 -m unittest discover -s docker/workspace/tests -v",
+    "test:capabilities-live": "node --import tsx --test tests/workspace-capabilities-live.mjs"
   },
   "dependencies": {
     "fastify": "5.12.5",

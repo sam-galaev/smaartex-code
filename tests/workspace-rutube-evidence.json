@@ -1,0 +1,49 @@
+{
+  "testedAt": "2026-10-11T18:53:55Z",
+  "test": "isolated-rutube-browser-smoke",
+  "image": "sha256:dd7bff0de06067a9900b257d9fca5a87cea7b58890c98c20753f8c6f10e19847",
+  "browserVersion": "156.0.8078.4",
+  "runtime": {
+    "uid": 1000,
+    "readonlyRootfs": true,
+    "capDrop": ["ALL"],
+    "noNewPrivileges": true,
+    "seccompProfile": "services/workspace-manager/src/browser-seccomp.json",
+    "sharedMemoryMiB": 512,
+    "projectMount": "temporary empty UID-1000 directory"
+  },
+  "network": "temporary internal Docker network and DNS-validating public-HTTPS test proxy; production Squid was not used",
+  "authentication": "none",
+  "httpDiagnostic": {
+    "hostname": "rutube.ru",
+    "status": 200,
+    "contentType": "text/html"
+  },
+  "browserPage": {
+    "hostname": "rutube.ru",
+    "status": 200,
+    "contentType": "text/html",
+    "blockedRequestCount": 0
+  },
+  "capture": {
+    "responseCount": 13,
+    "parsedJsonCount": 13,
+    "bodyValuesStored": false,
+    "responses": [
+      { "hostname": "rutube.ru", "path": "/api/abtests/active-tests/", "status": 200, "contentType": "application/json" },
+      { "hostname": "rutube.ru", "path": "/api/page_options/check_vpn", "status": 200, "contentType": "application/json" },
+      { "hostname": "api.expf.ru", "path": "/api/v1/config.json", "status": 200, "contentType": "application/json" },
+      { "hostname": "test.rutube.ru", "path": "/sentry-prod/api/13/envelope/", "status": 200, "contentType": "application/json" },
+      { "hostname": "rutube.ru", "path": "/multipass/api/v3/accounts/auth_type/", "status": 200, "contentType": "application/json" },
+      { "hostname": "rutube.ru", "path": "/api/premier/app/v2.1/onboardings/config/rutube", "status": 200, "contentType": "application/json" },
+      { "hostname": "api.expf.ru", "path": "/api/v1/geo", "status": 200, "contentType": "application/json" },
+      { "hostname": "mc.yandex.com", "path": "/watch/94863760/1", "status": 200, "contentType": "application/json" },
+      { "hostname": "mc.yandex.com", "path": "/watch/53182297/1", "status": 200, "contentType": "application/json" },
+      { "hostname": "rutube.ru", "path": "/api/premier/app/v1/onboardings/count/rutube", "status": 200, "contentType": "application/json" },
+      { "hostname": "mc.yandex.com", "path": "/ytm-config/94863760", "status": 200, "contentType": "application/json" },
+      { "hostname": "mc.yandex.com", "path": "/watch/94863760", "status": 200, "contentType": "application/json" },
+      { "hostname": "mc.yandex.com", "path": "/watch/94863760", "status": 200, "contentType": "application/json" }
+    ]
+  },
+  "cleanup": "temporary proxy, networks, project mount and captured payload removed"
+}

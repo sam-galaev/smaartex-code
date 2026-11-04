@@ -1,5 +1,8 @@
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 RUN apt-get update && apt-get install -y --no-install-recommends squid ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY infra/squid.conf /etc/squid/squid.conf
+COPY infra/egress-blocked-addresses.txt /etc/squid/egress-blocked-addresses.txt
+COPY infra/egress-policy-revision /etc/smaartex-egress-policy-revision
+COPY --chmod=755 infra/egress-entrypoint.sh /usr/local/bin/smaartex-egress-entrypoint
 USER proxy
-CMD ["squid","-N","-f","/etc/squid/squid.conf"]
+CMD ["/usr/local/bin/smaartex-egress-entrypoint"]

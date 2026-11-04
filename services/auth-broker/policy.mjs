@@ -19,6 +19,30 @@ function allowedName(name) {
   if(parts.length===1)return TOOLS.functions.has(name);
   return parts.length===2&&TOOLS[parts[0]]?.has(parts[1]);
 }
+function canonicalCollaborationName(name) {
+  if(typeof name!=='string')return null;
+  for(const prefix of ['collaboration.','workspace_agents.'])if(name.startsWith(prefix)&&name.length>prefix.length)return name.slice(prefix.length);
+  return null;
+}
+function canonicalToolNamespaces(tools) {
+  const result=[];let group=null,hasSourceDescription=false;
+  const fallbackDescription='Local collaboration tools for coordinating isolated workspace agents.';
+  const ensureGroup=(sourceDescription)=>{
+    const description=typeof sourceDescription==='string'&&sourceDescription.trim()?sourceDescription:null;
+    if(!group){group={type:'namespace',name:'collaboration',description:description||fallbackDescription,tools:[]};result.push(group);hasSourceDescription=!!description;}
+    else if(!hasSourceDescription&&description){group.description=description;hasSourceDescription=true;}
+    return group;
+  };
+  for(const tool of tools){
+    if(tool?.type==='namespace'&&['collaboration','workspace_agents'].includes(tool.name)&&Array.isArray(tool.tools)){
+      ensureGroup(tool.description).tools.push(...tool.tools.map(child=>{const name=canonicalCollaborationName(child?.name);return name?{...child,name}:child;}));
+    }else if(['function','custom'].includes(tool?.type)){
+      const name=canonicalCollaborationName(tool.name);
+      if(name)ensureGroup().tools.push({...tool,name});else result.push(tool);
+    }else result.push(tool);
+  }
+  return result;
+}
 const FORBIDDEN_FIELDS = ['background','conversation','max_output_tokens','max_tool_calls','metadata','moderation','multi_agent','prompt','prompt_cache_retention','safety_identifier','temperature','top_logprobs','top_p','truncation','user','previous_response_id'];
 const LOCAL_INPUTS = new Set(['message','function_call','function_call_output','custom_tool_call','custom_tool_call_output','reasoning','compaction','additional_tools','web_search_call','agent_message']);
 const RECOGNIZABLE_CREDENTIALS = /\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
@@ -30,6 +54,9 @@ export function validateResponseRequest(body, {requireFixedModel=false}={}) {
   const model=body.model;
   if(requireFixedModel&&!['gpt-6-astra','gpt-6-luna'].includes(model))throw new WirePolicyError('Only the fixed gpt-6-astra and gpt-6-luna runtime models are allowed');
   if (SKILL_CATALOG.test(instructionText(body.instructions))) throw new WirePolicyError('Privacy policy violation: automatic skills instructions');
+  if (!Array.isArray(body.tools ?? [])) throw new WirePolicyError('Invalid tools');
+  const requestTools=canonicalToolNamespaces(body.tools??[]);
+  const requestInput=body.input.map(input=>input?.type==='additional_tools'&&Array.isArray(input.tools)?{...input,tools:canonicalToolNamespaces(input.tools)}:input);
   const names = [];
   function tool(t, namespace='functions') {
     if (!t || typeof t !== 'object') throw new WirePolicyError('Invalid tool');
@@ -41,9 +68,8 @@ export function validateResponseRequest(body, {requireFixedModel=false}={}) {
     if (!['function','custom'].includes(t.type) || !TOOLS[namespace]?.has(t.name)) throw new WirePolicyError('Privacy policy violation: unsupported tool '+String(t.name||t.type));
     names.push(namespace==='functions'?t.name:namespace+'.'+t.name);
   }
-  if (!Array.isArray(body.tools ?? [])) throw new WirePolicyError('Invalid tools');
-  (body.tools ?? []).forEach(t=>tool(t));
-  for (const input of body.input) {
+  requestTools.forEach(t=>tool(t));
+  for (const input of requestInput) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new WirePolicyError('Invalid input item');
     if (input.type !== undefined && !LOCAL_INPUTS.has(input.type)) throw new WirePolicyError('Privacy policy violation: unsupported input item');
     if (input.type === undefined && !['user','assistant','developer'].includes(input.role)) throw new WirePolicyError('Invalid untyped message');
@@ -82,8 +108,8 @@ export function validateResponseRequest(body, {requireFixedModel=false}={}) {
       const name=namespace==='functions'?tool.name:`${namespace}.${tool.name}`;
       return permitted.has(name)?tool:null;
     };
-    if(Array.isArray(body.tools))restrictedTools=body.tools.map(tool=>restrict(tool)).filter(Boolean);
-    restrictedInput=body.input.map(item=>{
+    if(Array.isArray(body.tools))restrictedTools=requestTools.map(tool=>restrict(tool)).filter(Boolean);
+    restrictedInput=requestInput.map(item=>{
       if(item.type!=='additional_tools')return item;
       const tools=item.tools.map(tool=>restrict(tool)).filter(Boolean);
       return tools.length?{...item,tools}:null;
@@ -98,8 +124,8 @@ export function validateResponseRequest(body, {requireFixedModel=false}={}) {
   // app-server persists V2 inter-agent messages, but SIWC accepts these only
   // as ordinary text messages. Preserve both participants and the full text;
   // never forward the internal metadata passthrough field to Responses.
-  const filtered = {...body,input:(restrictedInput||body.input).map(item=>{
-    if(item.type==='additional_tools')return {...item,tools:subscriptionTools(item.tools)};
+  const filtered = {...body,input:(restrictedInput||requestInput).map(item=>{
+      if(item.type==='additional_tools')return {...item,tools:subscriptionTools(item.tools,'functions',{fixedSpawn:requireFixedModel&&model==='gpt-6-astra'})};
     if(item.type!=='agent_message')return outboundAgentCall(item);
     // Codex wraps message parameters using its original encrypted schema even
     // when our developer-function alias returned plaintext. Unwrap that text;
@@ -112,7 +138,7 @@ export function validateResponseRequest(body, {requireFixedModel=false}={}) {
     if(!content||typeof item.author!=='string'||typeof item.recipient!=='string')throw new WirePolicyError('Invalid local agent message');
     return {type:'message',role:'user',content:[{type:'input_text',text:`Local agent message from ${item.author} to ${item.recipient}:\n${content}`}]};
   })};
-  if(body.tools)filtered.tools=subscriptionTools(restrictedTools||body.tools);
+  if(body.tools)filtered.tools=subscriptionTools(restrictedTools||requestTools,'functions',{fixedSpawn:requireFixedModel&&model==='gpt-6-astra'});
   if(names.some(name=>name.startsWith('collaboration.')))filtered.input.push({role:'developer',content:'Local agent tools are exposed as workspace_agents. Use workspace_agents for spawning, messaging and waiting for local subagents. All message parameters are ordinary plaintext. These tools have the same workspace isolation and limits as the local Codex collaboration tools.'});
   if(!names.includes('web_search')){filtered.tools=[...(filtered.tools||[]),{type:'web_search'}];names.push('web_search');}
   for (const key of FORBIDDEN_FIELDS) delete filtered[key];

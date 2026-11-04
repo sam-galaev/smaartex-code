@@ -1,6 +1,6 @@
 name: smaartex
 x-service: &service
-  image: smaartex-platform:1.0.0
+  image: smaartex-platform:1.0.1
   build:
     context: ..
     dockerfile: docker/service.Dockerfile
@@ -47,7 +47,7 @@ services:
       PREVIEW_PUBLIC_URL: ${PREVIEW_PUBLIC_URL:-http://smaartex.localhost:8081}
       POSTGRES_DB: ${POSTGRES_DB:-smaartex-code}
       POSTGRES_USER: ${POSTGRES_USER:-smaartex-code}
-      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-4}
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-8}
       WORKSPACE_IDLE_MINUTES: ${WORKSPACE_IDLE_MINUTES:-30}
     depends_on:
       postgres: {condition: service_healthy}
@@ -81,11 +81,11 @@ services:
       WORKSPACE_ROOT: /srv/smaartex-code/workspaces
       USER_ROOT: /srv/smaartex-code/users
       STATE_ROOT: /srv/smaartex-code/manager
-      WORKSPACE_IMAGE: smaartex-workspace:0.161.0-capabilities-v1
+      WORKSPACE_IMAGE: smaartex-workspace:0.161.0-browser-packages-v1
       BROKER_CONTAINER: smaartex-broker
       EGRESS_CONTAINER: smaartex-egress
       PREVIEW_CONTAINER: smaartex-preview
-      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-4}
+      MAX_RUNNING_WORKSPACES: ${MAX_RUNNING_WORKSPACES:-8}
       SHELL_MEMORY: ${SHELL_MEMORY:-805306368}
       AGENT_MEMORY: ${AGENT_MEMORY:-805306368}
     volumes:
@@ -95,6 +95,49 @@ services:
       - /srv/smaartex-code/manager:/srv/smaartex-code/manager
       - /opt/smaartex-code/docker/workspace/policy:/policy:ro
     mem_limit: 384m
+  browser-controller:
+    profiles: [browser-gateway]
+    image: smaartex-browser-gateway:1.0.0
+    build:
+      context: ..
+      dockerfile: docker/service.Dockerfile
+    container_name: smaartex-browser-controller
+    labels:
+      smaartex.browser: controller
+    restart: unless-stopped
+    user: '0:0'
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    command: [node, services/browser-gateway/controller.mjs]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:size=64m,mode=1777']
+    secrets: [manager_key]
+    environment:
+      DATA_ROOT: /srv/smaartex-code
+      MANAGER_KEY_FILE: /run/secrets/manager_key
+      BROWSER_GATEWAY_IMAGE: smaartex-browser-gateway:1.0.0
+      BROWSER_WORKER_IMAGE: smaartex-workspace:0.161.0-browser-gateway-v1
+      BROWSER_CONTROLLER_URL: http://browser-controller:3003/
+      BROWSER_NETWORK_CONFIG: /app/infra/browser-gateway-network.json
+      BROWSER_POLICY_REVISION_FILE: /app/infra/browser-firewall-revision
+      BROWSER_GATE_FILE: /run/smaartex-egress-gate/browser-ready
+      EGRESS_GATE_FILE: /run/smaartex-egress-gate/ready
+      BROWSER_ENABLED_FILE: /run/smaartex-host/browser-gateway-enabled
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/smaartex-code/manager:/srv/smaartex-code/manager
+      - /run/smaartex-egress-gate:/run/smaartex-egress-gate:ro
+      - /etc/smaartex:/run/smaartex-host:ro
+    networks: [app, browser-control]
+    depends_on:
+      egress: {condition: service_started}
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3003/healthz').then(r=>r.json()).then(x=>process.exit(x.browser_service_available?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
   preview-gateway:
     <<: *service
     container_name: smaartex-preview
@@ -137,13 +180,20 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 128m
   egress:
-    image: smaartex-egress:1.0.0
+    image: smaartex-egress:railway-ssh-v1
     build:
       context: ..
       dockerfile: infra/egress.Dockerfile
     container_name: smaartex-egress
     restart: unless-stopped
-    networks: [egress]
+    dns:
+      - ${EGRESS_DNS_PRIMARY:-23.19.52.52}
+      - ${EGRESS_DNS_SECONDARY:-23.19.53.53}
+    volumes:
+      - /run/smaartex-egress-gate:/run/smaartex-egress-gate:ro
+    networks:
+      proxy-egress:
+        ipv4_address: 172.21.0.2
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -157,6 +207,18 @@ networks:
     internal: true
   egress:
     name: smaartex-egress
+  proxy-egress:
+    name: smaartex-proxy-egress
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-sma-proxy
+    ipam:
+      config:
+        - subnet: 172.21.0.0/29
+  browser-control:
+    name: smaartex-browser-control
+    internal: true
 secrets:
   postgres_password:
     file: /srv/smaartex-code/secrets/app/postgres_password

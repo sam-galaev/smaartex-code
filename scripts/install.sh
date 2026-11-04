@@ -30,6 +30,8 @@ npm ci
 python3 scripts/provision-secrets.py
 [ -f infra/.env ] || cp infra/.env.example infra/.env
 chmod 600 infra/.env
+install -d -m 0755 /etc/smaartex
+touch /etc/smaartex/browser-gateway-enabled
 scripts/firewall.sh
 if [ ! -x vendor/codex ]; then
  mkdir -p vendor
@@ -38,17 +40,19 @@ if [ ! -x vendor/codex ]; then
  mv vendor/codex-x86_64-unknown-linux-musl vendor/codex
 fi
 printf '%s  %s\n' '9a820c17865fa825d04db416818679a9d63bd72e50835c396f496e5684626c9c' vendor/codex | sha256sum -c -
-docker build -t smaartex-workspace:0.161.0-capabilities-v1 -f docker/workspace/Dockerfile .
+scripts/build-browser-gateway-images.sh
 scripts/compose.sh build
 scripts/compose.sh up -d
 install -m 0644 infra/smaartex-firewall.service /etc/systemd/system/
+install -m 0644 infra/smaartex-browser-firewall.service /etc/systemd/system/
+install -m 0644 infra/smaartex-browser-prune.service infra/smaartex-browser-prune.timer /etc/systemd/system/
 install -m 0644 infra/smaartex.service /etc/systemd/system/
 install -m 0644 infra/smaartex-backup.service /etc/systemd/system/
 install -m 0644 infra/smaartex-backup.timer /etc/systemd/system/
 install -m 0644 infra/smaartex-verify-boot.service /etc/systemd/system/
 install -m 0644 infra/smaartex-reboot-acceptance.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now smaartex-firewall.service smaartex.service smaartex-backup.timer
+systemctl enable --now smaartex-firewall.service smaartex-browser-firewall.service smaartex-browser-prune.timer smaartex.service smaartex-backup.timer
 scripts/healthcheck.sh
 scripts/verify-after-boot.sh --baseline
 systemctl enable smaartex-verify-boot.service smaartex-reboot-acceptance.service

@@ -9,6 +9,7 @@ COPY services/preview-gateway/package.json services/preview-gateway/package.json
 RUN npm ci --omit=dev --ignore-scripts=false --workspace=@smaartex/control-plane --workspace=@smaartex/workspace-manager --workspace=@smaartex/preview-gateway --include-workspace-root
 COPY apps/control-plane apps/control-plane
 COPY packages packages
+COPY infra/browser-gateway-network.json infra/browser-firewall-revision infra/egress-policy-revision infra/
 COPY services services
 COPY scripts scripts
 COPY --chmod=0555 vendor/codex vendor/codex

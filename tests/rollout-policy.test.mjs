@@ -25,7 +25,7 @@ test('SIWC collaboration schemas request plaintext and legacy encrypted payloads
  r.input.push({type:'agent_message',author:'/root',recipient:'/root/child',content:[{type:'input_text',text:'Task:'},{type:'encrypted_content',encrypted_content:'gAAAAOpaqueCiphertext'}]});assert.throws(()=>validateResponseRequest(r),/Legacy encrypted/);
 });
 
-import {AgentNamespaceSseAdapter,nativeAgentCalls} from '../services/auth-broker/agent-compat.mjs';
+import {AgentNamespaceSseAdapter,nativeAgentCalls,ResponsePolicyError,responsePolicyFailureSse} from '../services/auth-broker/agent-compat.mjs';
 import {Readable} from 'node:stream';
 test('SSE aliases return native tools across chunk and UTF-8 boundaries without rewriting tool arguments',async()=>{
  const item={type:'function_call',id:'call-1',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"message":"Привет workspace_agents","model":"gpt-6-luna","reasoning_effort":"medium","fork_turns":"none"}'};
@@ -50,6 +50,24 @@ test('fixed model wire policy filters declarations by role and rejects historica
  const badSpawn={...base,input:[{type:'function_call',namespace:'collaboration',name:'spawn_agent',arguments:'{"model":"gpt-6-astra","reasoning_effort":"high","fork_turns":"all"}'}]};assert.throws(()=>validateResponseRequest(badSpawn,{requireFixedModel:true}),/isolated Luna medium/);
  const child={...base,model:'gpt-6-luna',input:[{type:'function_call',namespace:'collaboration',name:'spawn_agent',arguments:'{}'}]};assert.throws(()=>validateResponseRequest(child,{requireFixedModel:true}),/Historical tool call/);
  const unknown={...base,tools:[{type:'function',name:'private_connector'}]};assert.throws(()=>validateResponseRequest(unknown,{requireFixedModel:true}),/unsupported tool/);
+});
+
+test('fixed Astra spawn schema pins Luna medium isolation without changing strict schema rules',()=>{
+ const spawn={type:'namespace',name:'collaboration',description:'Workspace collaboration tools',tools:[{type:'function',name:'spawn_agent',description:'Start an isolated worker',strict:true,defer_loading:true,parameters:{type:'object',properties:{task:{type:'string'},model:{type:'string',enum:['gpt-6-astra','gpt-6-luna']},reasoning_effort:{type:'string',enum:['low','medium','high']},fork_turns:{type:'string',enum:['all','none']}},required:['task'],additionalProperties:false}}]};
+ const base={model:'gpt-6-astra',store:false,stream:true,input:[{role:'user',content:'task'},{type:'additional_tools',tools:[structuredClone(spawn)]}],tools:[structuredClone(spawn)]};
+ const checked=validateResponseRequest(base,{requireFixedModel:true});
+ for(const tool of [checked.body.tools[0].tools[0],checked.body.input[1].tools[0].tools[0]]){
+  const schema=tool.parameters;assert.equal(tool.description,'Start an isolated worker');assert.equal(tool.strict,true);assert.equal(tool.defer_loading,true);assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);assert.deepEqual(schema.required,['task','model','reasoning_effort','fork_turns']);assert.deepEqual(schema.properties.model.enum,['gpt-6-luna']);assert.deepEqual(schema.properties.reasoning_effort.enum,['medium']);assert.deepEqual(schema.properties.fork_turns.enum,['none']);assert.deepEqual(schema.properties.task,{type:'string'});
+ }
+ assert.equal(checked.body.tools[0].description,'Workspace collaboration tools');assert.equal(checked.body.input[1].tools[0].description,'Workspace collaboration tools');
+ assert.deepEqual(base.tools[0].tools[0].parameters.required,['task'],'The provider-owned schema input remains unchanged');
+ const legacy={...base,input:[{role:'user',content:'task'}],tools:[{type:'function',name:'collaboration.spawn_agent',strict:true,parameters:{type:'object',properties:{task:{type:'string'}},required:['task'],additionalProperties:false}}]};
+ const legacyTool=validateResponseRequest(legacy,{requireFixedModel:true}).body.tools[0];assert.equal(legacyTool.name,'workspace_agents');assert.equal(legacyTool.description,'Local collaboration tools for coordinating isolated workspace agents.');assert.equal(legacyTool.tools[0].name,'spawn_agent');assert.equal(legacyTool.tools[0].strict,true);assert.equal(legacyTool.tools[0].parameters.additionalProperties,false);assert.deepEqual(legacyTool.tools[0].parameters.required,['task','model','reasoning_effort','fork_turns']);assert.deepEqual(legacyTool.tools[0].parameters.properties.model.enum,['gpt-6-luna']);assert.deepEqual(legacyTool.tools[0].parameters.properties.reasoning_effort.enum,['medium']);assert.deepEqual(legacyTool.tools[0].parameters.properties.fork_turns.enum,['none']);
+});
+
+test('AdditionalTools preserves required namespace descriptions in mixed native and legacy declarations',()=>{
+ const input={model:'gpt-6-astra',store:false,stream:true,tools:[],input:[{type:'additional_tools',role:'developer',tools:[{type:'function',name:'request_user_input',description:'Ask the user a question',parameters:{type:'object'}},{type:'namespace',name:'workspace_agents',description:'Workspace collaboration namespace',tools:[{type:'function',name:'spawn_agent',description:'Create an isolated worker',strict:true,defer_loading:true,parameters:{type:'object',properties:{task:{type:'string'}},required:['task'],additionalProperties:false}}]},{type:'function',name:'collaboration.send_message',description:'Message a local worker',parameters:{type:'object'}}]}]};
+ const checked=validateResponseRequest(input,{requireFixedModel:true}),tools=checked.body.input[0].tools;assert.equal(tools.length,2);assert.equal(tools[0].name,'request_user_input');assert.equal(tools[1].type,'namespace');assert.equal(tools[1].name,'workspace_agents');assert.equal(tools[1].description,'Workspace collaboration namespace');assert.equal(tools[1].tools[0].description,'Create an isolated worker');assert.equal(tools[1].tools[0].strict,true);assert.equal(tools[1].tools[0].defer_loading,true);assert.equal(tools[1].tools[0].parameters.additionalProperties,false);assert.deepEqual(tools[1].tools[0].parameters.required,['task','model','reasoning_effort','fork_turns']);assert.equal(tools[1].tools[1].name,'send_message');assert.equal(tools[1].tools[1].description,'Message a local worker');
 });
 
 test('Astra streaming response gates every tool event until the full response passes policy',async()=>{
@@ -94,6 +112,12 @@ test('stream diagnostics redact provider-controlled tool identity and spawn stri
  const evil={type:'function_call',id:'PRIVATE_ITEM_ID',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"model":"PRIVATE_MODEL","reasoning_effort":"PRIVATE_EFFORT","fork_turns":"PRIVATE_FORK","task":"PRIVATE_SOURCE"}'};
  const gate=new AgentNamespaceSseAdapter('gpt-6-astra'),source=Readable.from([{type:'response.output_item.done',item:evil}].map(event=>`data: ${JSON.stringify(event)}\n\n`));source.pipe(gate);await assert.rejects(async()=>{for await(const _ of gate){}},/isolated Luna medium/);
  const summary=JSON.stringify(gate.auditSummary());assert.match(summary,/"namespace":"workspace_agents","name":"spawn_agent"/);assert.match(summary,/idHash/);assert.match(summary,/"isLuna":false,"isMedium":false,"isForkNone":false/);assert.doesNotMatch(summary,/PRIVATE/);
+});
+
+test('policy violation becomes a terminal Responses failure without forwarding blocked tool calls',async()=>{
+ const bad={type:'function_call',id:'blocked-call',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"model":"gpt-6-luna","reasoning_effort":"low","fork_turns":"all","task":"PRIVATE_TASK"}'};
+ const initial={type:'response.created',sequence_number:7,response:{id:'resp-upstream-id',created_at:1700000000,status:'in_progress',model:'gpt-6-astra'}};const gate=new AgentNamespaceSseAdapter('gpt-6-astra'),source=Readable.from([initial,{type:'response.output_item.added',sequence_number:8,item:{...bad,arguments:''}},{type:'response.output_item.done',sequence_number:9,item:bad}].map(event=>`data: ${JSON.stringify(event)}\n\n`));source.pipe(gate);let forwarded='';let failure;gate.on('data',chunk=>forwarded+=chunk.toString());await assert.rejects(new Promise((resolve,reject)=>{gate.on('end',resolve);gate.on('error',reject);}),error=>{failure=error;return error instanceof ResponsePolicyError&&/isolated Luna medium/.test(error.message);});
+ assert.match(forwarded,/resp-upstream-id/);assert.doesNotMatch(forwarded,/PRIVATE_TASK|blocked-call|workspace_agents/);const body=responsePolicyFailureSse(failure,'gpt-6-astra',gate.lastSequenceNumber+1,{responseId:gate.responseId,createdAt:gate.responseCreatedAt,now:1700000000000});const event=JSON.parse(body.match(/^data: (.+)$/m)[1]);assert.match(body,/event: response\.failed/);assert.equal(event.type,'response.failed');assert.equal(event.sequence_number,10);assert.equal(event.response.id,'resp-upstream-id');assert.equal(event.response.created_at,1700000000);assert.equal(event.response.completed_at,1700000000);assert.equal(event.response.status,'failed');assert.deepEqual(event.response.error,{code:'policy_violation',type:'invalid_request_error',message:'Coordinator may spawn only an isolated Luna medium worker'});assert.doesNotMatch(body,/PRIVATE_TASK|blocked-call|workspace_agents/);
 });
 
 test('stream diagnostic terminal arrays are bounded and report omitted counts',async()=>{

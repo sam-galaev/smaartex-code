@@ -8,6 +8,10 @@ import type {SavedPlan} from '../../../packages/shared/workflow.ts';
 import type {ThreadTokenUsageUpdatedNotification} from '../../../packages/codex-protocol/generated/ThreadTokenUsageUpdatedNotification.ts';
 import {isContextUsage,measureContextUsage,type ContextUsage} from '../../../packages/shared/context-usage.ts';
 import {SUBAGENT_DEVELOPER_INSTRUCTIONS} from '../../../packages/shared/workflow.ts';
+import {managedCodexConfigBootstrap} from './runtime-codex-config.ts';
+import {createRuntimeDiagnostics} from './runtime-diagnostics.ts';
+
+const runtimeDiagnostics=createRuntimeDiagnostics();
 
 const prohibited = ['apps','plugins','plugin_sharing','remote_plugin','memories','hooks','browser_use','browser_use_external','browser_use_full_cdp_access','in_app_browser','computer_use','goals','image_generation','skill_search','skill_mcp_dependency_install','tool_suggest','recommended_plugins','enable_mcp_apps','chronicle','external_agent_memory_import','workspace_dependencies','standalone_web_search','artifact','realtime_conversation'];
 
@@ -30,6 +34,7 @@ export class CodexBridge {
   onContextUsage: (id:string,usage:ContextUsage|null)=>Promise<void>;
   epoch=randomUUID();
   version="";
+  workspaceId="";
   ready=false;
   closed=false;
   peers=new Set<WebSocket>();
@@ -39,8 +44,8 @@ export class CodexBridge {
   // Native thread/start has no rollout file until the first turn. Keep the actual
   // native response for that short interval; resuming it would incorrectly fail.
   freshThreads=new Map<string,any>();
-  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>,onPlan:(id:string,plan:SavedPlan)=>Promise<void>=async()=>{},savedPlans:{[id:string]:SavedPlan}={},context:{saved?:{[id:string]:ContextUsage};onUpdate?:(id:string,usage:ContextUsage|null)=>Promise<void>}={}) {
-    this.docker=docker; this.container=container; this.onThread=onThread;this.onPlan=onPlan;
+  constructor(docker:Docker, container:Docker.Container,onThread:(id:string)=>Promise<void>,onPlan:(id:string,plan:SavedPlan)=>Promise<void>=async()=>{},savedPlans:{[id:string]:SavedPlan}={},context:{saved?:{[id:string]:ContextUsage};onUpdate?:(id:string,usage:ContextUsage|null)=>Promise<void>}={},workspaceId='') {
+    this.docker=docker; this.container=container; this.onThread=onThread;this.onPlan=onPlan;this.workspaceId=workspaceId;
     this.plans=new Map(Object.entries(savedPlans));
     this.contextUsage=new Map(Object.entries(context.saved||{}).filter(([,usage])=>isContextUsage(usage)));
     this.onContextUsage=context.onUpdate|| (async()=>{});
@@ -48,7 +53,10 @@ export class CodexBridge {
   async start(allowInstructions:boolean) {
     const args=['codex','app-server','--strict-config','--listen','stdio://'];
     if(allowInstructions) args.push('-c','project_doc_max_bytes=32768');
-    const exec=await this.container.exec({Cmd:['sh','-ec','mkdir -p /home/dev/.codex; cmp -s /etc/codex/config.toml /home/dev/.codex/config.toml || cp --remove-destination /etc/codex/config.toml /home/dev/.codex/config.toml; exec "$@"','codex',...args],AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
+    // Image configs stay authoritative for the pinned Codex version and all
+    // other policy. Add only the fixed runtime proxy variables for commands.
+    const bootstrap=managedCodexConfigBootstrap();
+    const exec=await this.container.exec({Cmd:['sh','-ec','node -e "$1"; shift; exec "$@"','smaartex-runtime-config',bootstrap,...args],AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace',Env:['PATH=/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']});
     this.stream=await exec.start({hijack:true,stdin:true});
     const out=new PassThrough(), err=new PassThrough();
     this.docker.modem.demuxStream(this.stream,out,err);
@@ -162,7 +170,9 @@ export class CodexBridge {
     }
     if(method==='thread/read'&&this.freshThreads.has(params.threadId))return {thread:this.freshThreads.get(params.threadId).thread};
     const id=this.nextId++;
-    const result:any=await new Promise((resolve,reject)=>{
+    const rpcStartedAt=Date.now();runtimeDiagnostics.emit(this.workspaceId,method,'codex_rpc','phase_started');
+    let result:any;
+    try{result=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('Codex RPC timeout'));},60000);
       this.pending.set(id,{resolve,reject,timer});
       this.stream.write(JSON.stringify({id,method,params})+'\n');
@@ -175,6 +185,8 @@ export class CodexBridge {
       }
       throw error;
     });
+    runtimeDiagnostics.emit(this.workspaceId,method,'codex_rpc','phase_finished',{durationMs:Date.now()-rpcStartedAt});
+    }catch(error){runtimeDiagnostics.emit(this.workspaceId,method,'codex_rpc','phase_failed',{durationMs:Date.now()-rpcStartedAt,errorCategory:error instanceof Error?error.name:'Error'});throw error;}
     if(method==='thread/start'&&result.thread?.id)this.freshThreads.set(result.thread.id,result);
     if(method==='turn/start')this.freshThreads.delete(params.threadId);
     if(method==='thread/archive'){this.freshThreads.delete(params.threadId);await this.forgetContextUsage(params.threadId);}

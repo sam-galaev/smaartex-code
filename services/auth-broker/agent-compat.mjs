@@ -5,13 +5,23 @@ import {createHash} from 'node:crypto';
 // encrypted format that this route cannot replay. Plaintext aliases keep the
 // official app-server responsible for execution, lifecycle and isolation.
 export const AGENT_NAMESPACE='workspace_agents';
-export function subscriptionTools(tools,namespace='functions') {
+const FIXED_SPAWN_ARGUMENTS={model:'gpt-6-luna',reasoning_effort:'medium',fork_turns:'none'};
+function fixedSpawnParameters(parameters={}) {
+  const properties={...(parameters.properties||{})};
+  for(const [name,value] of Object.entries(FIXED_SPAWN_ARGUMENTS))properties[name]={...(properties[name]||{}),type:'string',enum:[value],default:value};
+  const required=Array.isArray(parameters.required)?parameters.required:[];
+  return {...parameters,type:parameters.type||'object',properties,required:[...new Set([...required,...Object.keys(FIXED_SPAWN_ARGUMENTS)])]};
+}
+export function subscriptionTools(tools,namespace='functions',options={}) {
   return tools.map(t=>{
-    if(t.type==='namespace')return {...t,name:t.name==='collaboration'?AGENT_NAMESPACE:t.name,tools:subscriptionTools(t.tools,t.name)};
-    if(namespace!=='collaboration'||!['spawn_agent','followup_task','send_message'].includes(t.name))return t;
-    const schema=t.parameters?.properties?.message;if(!schema)return t;
+    if(t.type==='namespace')return {...t,name:t.name==='collaboration'?AGENT_NAMESPACE:t.name,tools:subscriptionTools(t.tools,t.name,options)};
+    const isSpawn=(namespace==='collaboration'&&t.name==='spawn_agent')||(namespace==='functions'&&t.name==='collaboration.spawn_agent');
+    if(!isSpawn&&(namespace!=='collaboration'||!['followup_task','send_message'].includes(t.name)))return t;
+    let parameters=t.parameters;
+    if(isSpawn&&options.fixedSpawn)parameters=fixedSpawnParameters(parameters);
+    const schema=parameters?.properties?.message;if(!schema)return parameters===t.parameters?t:{...t,parameters};
     const {encrypted,...plainMessage}=schema;
-    return {...t,parameters:{...t.parameters,properties:{...t.parameters.properties,message:plainMessage}}};
+    return {...t,parameters:{...parameters,properties:{...parameters.properties,message:plainMessage}}};
   });
 }
 export function outboundAgentCall(item) {
@@ -29,17 +39,31 @@ export function nativeAgentCalls(value) {
   }
   return result;
 }
+export class ResponsePolicyError extends Error {
+  constructor(message){super(message);this.name='ResponsePolicyError';this.code='privacy_policy_violation';}
+}
+export function responsePolicyFailureSse(error,model,sequenceNumber=0,{responseId,createdAt,now=Date.now()}={}) {
+  const completedAt=Math.floor(now/1000);
+  const response={object:'response',status:'failed',error:{code:'policy_violation',type:'invalid_request_error',message:error.message},output:[],model};
+  if(typeof responseId==='string'&&responseId)response.id=responseId;
+  if(Number.isSafeInteger(createdAt))response.created_at=createdAt;
+  if(Number.isSafeInteger(createdAt))response.completed_at=completedAt;
+  return `event: response.failed\ndata: ${JSON.stringify({type:'response.failed',response,sequence_number:sequenceNumber})}\n\n`;
+}
 const AUDIT_EVENTS=new Set(['response.output_item.added','response.output_item.done','response.output_item.delta','response.function_call_arguments.delta','response.function_call_arguments.done','response.custom_tool_call_input.delta','response.custom_tool_call_input.done','response.completed','response.failed','response.incomplete']);
 const AUDIT_OUTPUT_TYPES=new Set(['message','function_call','custom_tool_call','reasoning','web_search_call','computer_call','mcp_call','mcp_list_tools']);
 const AUDIT_NAMESPACES=new Set(['workspace_agents','collaboration','functions','clock']);
 const AUDIT_NAMES=new Set(['exec_command','write_stdin','apply_patch','update_plan','view_image','request_user_input','request_user_input_async','exec','wait','sleep','curr_time','spawn_agent','send_message','followup_task','interrupt_agent','list_agents','wait_agent','close_agent','web_search']);
 const AUDIT_ERRORS=new Set(['invalid_request_error','server_error','rate_limit_error','authentication_error','permission_error','timeout_error']);
 export class AgentNamespaceSseAdapter extends Transform {
-  decoder=new StringDecoder('utf8');buffer='';model='';held=[];heldBytes=0;pendingCalls=new Set();completedCalls=new Map();callMetadata=new Map();argumentDeltas=new Map();argumentCompletions=new Map();awaitingResponseCompletion=false;completionValidated=false;auditEvents=[];auditEventCount=0;
+  decoder=new StringDecoder('utf8');buffer='';model='';held=[];heldBytes=0;pendingCalls=new Set();completedCalls=new Map();callMetadata=new Map();argumentDeltas=new Map();argumentCompletions=new Map();awaitingResponseCompletion=false;completionValidated=false;auditEvents=[];auditEventCount=0;lastSequenceNumber=0;responseId=null;responseCreatedAt=null;
   constructor(model=''){super();if(!['gpt-6-astra','gpt-6-luna'].includes(model))throw new Error('Response model is not permitted');this.model=model;}
   _transform(chunk,encoding,callback){try{this.buffer+=this.decoder.write(chunk);this.drain();callback();}catch(e){callback(e);}}
   auditSummary(){return {eventCount:this.auditEventCount,dropped:Math.max(0,this.auditEventCount-this.auditEvents.length),events:this.auditEvents.slice(-64)};}
   audit(parsed){
+    if(Number.isSafeInteger(parsed?.sequence_number))this.lastSequenceNumber=Math.max(this.lastSequenceNumber,parsed.sequence_number);
+    if(parsed?.type==='response.created'&&typeof parsed.response?.id==='string')this.responseId=parsed.response.id;
+    if(parsed?.type==='response.created'&&Number.isSafeInteger(parsed.response?.created_at))this.responseCreatedAt=parsed.response.created_at;
     const type=String(parsed?.type||'');if(!type.startsWith('response.'))return;
     const hash=value=>typeof value==='string'?createHash('sha256').update(value).digest('hex').slice(0,16):undefined;
     const safeType=AUDIT_EVENTS.has(type)?type:'response.other';
@@ -110,20 +134,20 @@ export function enforceResponseRole(value,model) {
   for(const call of calls){
     const name=call.namespace?`${call.namespace}.${call.name}`:String(call.name||'');
     if(model==='gpt-6-astra'){
-      if(!['collaboration.spawn_agent','collaboration.followup_task','collaboration.send_message','collaboration.interrupt_agent','collaboration.list_agents','collaboration.wait_agent','collaboration.close_agent','request_user_input','request_user_input_async','update_plan'].includes(name))throw new Error('Coordinator attempted a project tool; blocked before runtime');
+      if(!['collaboration.spawn_agent','collaboration.followup_task','collaboration.send_message','collaboration.interrupt_agent','collaboration.list_agents','collaboration.wait_agent','collaboration.close_agent','request_user_input','request_user_input_async','update_plan'].includes(name))throw new ResponsePolicyError('Coordinator attempted a project tool; blocked before runtime');
       if(name==='collaboration.spawn_agent'){
         let args={};try{args=JSON.parse(call.arguments||'{}');}catch{}
-        if(args.model!=='gpt-6-luna'||args.reasoning_effort!=='medium'||args.fork_turns!=='none')throw new Error('Coordinator may spawn only an isolated Luna medium worker');
+        if(args.model!=='gpt-6-luna'||args.reasoning_effort!=='medium'||args.fork_turns!=='none')throw new ResponsePolicyError('Coordinator may spawn only an isolated Luna medium worker');
       }
     }else if(model==='gpt-6-luna'){
       if(name.startsWith('collaboration.')){
-        if(!['collaboration.send_message','collaboration.followup_task','collaboration.wait_agent','collaboration.list_agents'].includes(name))throw new Error('Luna worker cannot spawn additional agents');
+        if(!['collaboration.send_message','collaboration.followup_task','collaboration.wait_agent','collaboration.list_agents'].includes(name))throw new ResponsePolicyError('Luna worker cannot spawn additional agents');
       }else{
         const split=name.indexOf('.');const namespace=split<0?'functions':name.slice(0,split),tool=split<0?name:name.slice(split+1);
         const allowed=namespace==='functions'&&new Set(['exec_command','write_stdin','apply_patch','view_image','request_user_input','request_user_input_async','exec','wait','update_plan']).has(tool)||namespace==='clock'&&new Set(['sleep','curr_time']).has(tool);
-        if(!allowed)throw new Error('Luna worker attempted an unsupported tool');
+        if(!allowed)throw new ResponsePolicyError('Luna worker attempted an unsupported tool');
       }
-    }else throw new Error('Response model is not permitted');
+    }else throw new ResponsePolicyError('Response model is not permitted');
   }
   return value;
 }

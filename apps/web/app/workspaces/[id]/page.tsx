@@ -10,14 +10,11 @@ import {
   Save,
   X,
   FileCode2,
-  Terminal,
   Globe,
   GitBranch,
   RefreshCw,
   Maximize2,
   Minimize2,
-  ChevronDown,
-  ChevronUp,
   FolderCode,
   MessageSquare,
   ListChecks,
@@ -36,13 +33,11 @@ import PreviewPanel from "@/components/preview-panel";
 const CodeEditor = dynamic(() => import("@/components/code-editor"), {
   ssr: false,
 });
-const TerminalPanel = dynamic(() => import("@/components/terminal"), {
-  ssr: false,
-});
 type OpenFile = { path: string; content: string; saved: string };
 function WorkspaceView({ id }: { id: string }) {
   const base = `/api/workspaces/${id}`;
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [runtime, setRuntime] = useState<any>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<OpenFile[]>([]);
@@ -56,7 +51,6 @@ function WorkspaceView({ id }: { id: string }) {
   const [sleep, setSleep] = useState(true);
   const [left, setLeft] = useState(225);
   const [right, setRight] = useState(460);
-  const [bottomHeight, setBottomHeight] = useState(245);
   const [notice, setNotice] = useState("");
   const [projects, setProjects] = useState<Workspace[]>([]);
   const [projectQuery, setProjectQuery] = useState("");
@@ -64,8 +58,6 @@ function WorkspaceView({ id }: { id: string }) {
   const [projectName, setProjectName] = useState("");
   const [tab, setTab] = useState<"changes" | "preview" | "files" | "steps">("changes");
   const [mobilePane, setMobilePane] = useState<"projects" | "chat" | "tools">("chat");
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [terminalMounted, setTerminalMounted] = useState(false);
   const [expandedEditor, setExpandedEditor] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -83,7 +75,6 @@ function WorkspaceView({ id }: { id: string }) {
       if (saved) {
         if (typeof saved.left === "number") setLeft(Math.max(180, Math.min(360, saved.left)));
         if (typeof saved.right === "number") setRight(Math.max(320, Math.min(850, saved.right)));
-        if (typeof saved.bottomHeight === "number") setBottomHeight(Math.max(130, Math.min(600, saved.bottomHeight)));
         if (["changes", "preview", "files", "steps"].includes(saved.tab)) setTab(saved.tab);
       }
     } catch { /* Storage may be disabled. */ }
@@ -91,8 +82,8 @@ function WorkspaceView({ id }: { id: string }) {
   }, [id]);
   useEffect(() => {
     if (!layoutLoaded) return;
-    try { localStorage.setItem(`smaartex:layout:${id}`, JSON.stringify({ left, right, bottomHeight, tab })); } catch { /* Keep the workspace usable without storage. */ }
-  }, [id, left, right, bottomHeight, tab, layoutLoaded]);
+    try { localStorage.setItem(`smaartex:layout:${id}`, JSON.stringify({ left, right, tab })); } catch { /* Keep the workspace usable without storage. */ }
+  }, [id, left, right, tab, layoutLoaded]);
   const canLeave = () => !filesRef.current.some((f) => f.content !== f.saved) || confirm("В редакторе есть несохранённые изменения. Покинуть проект?");
   async function createProject(e: React.FormEvent) {
     e.preventDefault(); if (!canLeave()) return;
@@ -105,6 +96,7 @@ function WorkspaceView({ id }: { id: string }) {
     try {
       const d = await api(base);
       setWorkspace(d.workspace);
+      setRuntime(d.runtime ?? null);
     } catch (e) {
       setError(errorText(e));
     }
@@ -239,12 +231,11 @@ function WorkspaceView({ id }: { id: string }) {
     setFiles(rest);
     if (selected === path) setSelected(rest.at(-1)?.path || "");
   }
-  function drag(kind: "left" | "right" | "bottom", e: React.PointerEvent) {
+  function drag(kind: "left" | "right", e: React.PointerEvent) {
     e.preventDefault();
     const startX = e.clientX,
-      startY = e.clientY,
       initial =
-        kind === "left" ? left : kind === "right" ? right : bottomHeight;
+        kind === "left" ? left : right;
     document.body.classList.add("resizing");
     const move = (event: PointerEvent) => {
       if (kind === "left")
@@ -252,13 +243,6 @@ function WorkspaceView({ id }: { id: string }) {
       if (kind === "right")
         setRight(
           Math.max(320, Math.min(850, innerWidth - left - 350, initial - event.clientX + startX)),
-        );
-      if (kind === "bottom")
-        setBottomHeight(
-          Math.max(
-            130,
-            Math.min(innerHeight - 230, initial - event.clientY + startY),
-          ),
         );
     };
     const up = () => {
@@ -296,6 +280,8 @@ function WorkspaceView({ id }: { id: string }) {
   }
   const current = files.find((f) => f.path === selected);
   const running = workspace?.status === "running";
+  const packageJob = runtime?.packages?.job;
+  const packageState = packageJob?.state;
   return (
     <div className="ide workbench">
       <header className="ide-topbar">
@@ -312,12 +298,17 @@ function WorkspaceView({ id }: { id: string }) {
       </header>
       <ErrorBanner message={error} onClose={() => setError("")} />
       {workspace && !running && <div className="workspace-sleep-banner"><span>Среда остановлена. Файлы и история сохранены.</span><button className="text-button" disabled={busy} onClick={() => void lifecycle("start")}><Play size={14} />Запустить</button></div>}
+      {packageState === "queued" && <div className="workspace-sleep-banner" role="status"><span>Установка пакетов ожидает очереди.</span></div>}
+      {packageState === "building" && <div className="workspace-sleep-banner" role="status"><span>Собираются образы среды с новыми пакетами. Текущая среда продолжает работать.</span></div>}
+      {packageState === "pending_restart" && <div className="workspace-sleep-banner" role="status"><span>Пакеты готовы к применению. Завершите текущие задачи, нажмите «Остановить», затем «Запустить».</span></div>}
+      {packageState === "failed" && <div className="workspace-sleep-banner" role="alert"><span>{packageJob?.error || "Не удалось установить пакеты. Работающая среда сохранена."}</span></div>}
+      {runtime?.runtimeEnvironmentPending && <div className="workspace-sleep-banner" role="status"><span>Обновление среды ожидает перезапуска. Завершите текущие задачи, нажмите «Остановить», затем «Запустить».</span></div>}
       <nav className="workbench-mobile-nav" aria-label="Рабочее пространство">
         <button className={mobilePane === "projects" ? "active" : ""} onClick={() => setMobilePane("projects")}><FolderCode size={15} />Проекты</button>
         <button className={mobilePane === "chat" ? "active" : ""} onClick={() => setMobilePane("chat")}><MessageSquare size={15} />Чат{agentBusy && <span className="tiny-dot green" />}</button>
         <button className={mobilePane === "tools" ? "active" : ""} onClick={() => setMobilePane("tools")}><FileCode2 size={15} />Проект</button>
       </nav>
-      <div className={`workbench-body mobile-${mobilePane} ${expandedEditor && tab === "files" ? "editor-expanded" : ""}`} style={{ "--sidebar-width": `${left}px`, "--inspector-width": `${right}px`, "--terminal-height": `${bottomHeight}px` } as React.CSSProperties}>
+      <div className={`workbench-body mobile-${mobilePane} ${expandedEditor && tab === "files" ? "editor-expanded" : ""}`} style={{ "--sidebar-width": `${left}px`, "--inspector-width": `${right}px` } as React.CSSProperties}>
         <div className="workbench-upper">
           <aside className="workbench-sidebar">
             <div className="workbench-panel-toolbar"><span className="eyebrow">ПРОЕКТЫ</span><button className="icon-button" title="Новый проект" onClick={() => { setProjectName(""); setCreatingProject(true); }}><Plus size={15} /></button></div>
@@ -419,11 +410,6 @@ function WorkspaceView({ id }: { id: string }) {
             <div id="panel-steps" role="tabpanel" aria-labelledby="tab-steps" className="workbench-tab-content workbench-steps" hidden={tab !== "steps"} ref={setStepsTarget} />
           </aside>
         </div>
-        {terminalOpen && <div className="resize-handle horizontal" role="separator" aria-label="Высота терминала" aria-orientation="horizontal" tabIndex={0} onKeyDown={(e) => { if (["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); setBottomHeight((v) => Math.max(130, Math.min(innerHeight - 230, v + (e.key === "ArrowUp" ? 20 : -20)))); } }} onPointerDown={(e) => drag("bottom", e)} />}
-        <section className={`workbench-terminal ${terminalOpen ? "open" : ""}`}>
-          <button className="workbench-terminal-toggle" aria-expanded={terminalOpen} onClick={() => { setTerminalOpen((v) => !v); setTerminalMounted(true); }}><Terminal size={14} /><span>Терминал</span><span className="muted small">/workspace</span>{terminalOpen ? <ChevronDown size={15} /> : <ChevronUp size={15} />}</button>
-          <div className="workbench-terminal-content" hidden={!terminalOpen}>{terminalMounted && <TerminalPanel id={id} running={!!running} />}</div>
-        </section>
       </div>
       <footer className="ide-statusbar"><span><span className={running ? "tiny-dot green" : "tiny-dot"} />{running ? "Среда запущена" : "Среда остановлена"}</span><span>{files.filter((f) => f.content !== f.saved).length ? `${files.filter((f) => f.content !== f.saved).length} несохранённых файлов` : "Все изменения сохранены"}</span></footer>
       {settings && (

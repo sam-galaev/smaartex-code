@@ -36,7 +36,7 @@ enabled = false
 
 [shell_environment_policy]
 inherit = "all"
-include_only = ["PATH", "HOME", "USER", "LANG", "TERM", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+include_only = ["PATH", "HOME", "USER", "LANG", "TERM", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "WORKSPACE_PACKAGES_TOKEN", "WORKSPACE_PACKAGES_SOCKET"]
 
 [model_providers.smaartex_chatgpt]
 name = "Smaartex ChatGPT Plan"

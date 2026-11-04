@@ -1,4 +1,4 @@
-import {AgentNamespaceSseAdapter} from './agent-compat.mjs';
+import {AgentNamespaceSseAdapter,ResponsePolicyError,responsePolicyFailureSse} from './agent-compat.mjs';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -164,7 +164,7 @@ http.createServer(async(req,res)=>{
   if(state==='reconnect_required'||!record)return json(res,503,{error:{message:'Connect ChatGPT in Smaartex administration',type:'chatgpt_disconnected'}});
   const limited=req.method==='POST'?inferenceLimits.snapshot():null;
   if(limited){res.setHeader('Retry-After',String(Math.max(1,Math.ceil((Date.parse(limited.retryAt)-Date.now())/1000))));return json(res,429,{error:{message:limited.status==='usage_limit'?'ChatGPT plan usage limit reached; retry after the cooldown.':'ChatGPT rate limit reached; retry after the cooldown.',type:limited.status,code:limited.error},retryAt:limited.retryAt});}
-  const abort=new AbortController();res.on('close',()=>abort.abort());
+  const abort=new AbortController();let upstreamStream;res.on('close',()=>{abort.abort();upstreamStream?.destroy();});
   let responseGate,requestAudit;
   try{
     let outgoing;
@@ -181,7 +181,7 @@ http.createServer(async(req,res)=>{
     else if(upstream.status===429&&requestGeneration===authGeneration&&record)inferenceLimits.note(classifyInferenceLimit({code:'rate_limit_exceeded'},{retryAfter:upstream.headers.get('retry-after')}));
     // HTTP 2xx alone cannot establish inference success: SSE may still carry
     // an explicit provider error. It also must not overwrite credential state.
-    const responseHeaders={'Content-Type':upstream.headers.get('content-type')||'application/json','Cache-Control':'no-store','X-Accel-Buffering':'no'};
+    const responseHeaders={'Content-Type':req.method==='POST'&&upstream.ok?'text/event-stream; charset=utf-8':upstream.headers.get('content-type')||'application/json','Cache-Control':'no-store','X-Accel-Buffering':'no'};
     for(const name of ['x-request-id','retry-after','x-ratelimit-remaining-requests','x-ratelimit-reset-requests'])if(upstream.headers.has(name))responseHeaders[name]=upstream.headers.get(name);
     res.writeHead(upstream.status,responseHeaders);
     if(upstream.body){
@@ -190,11 +190,15 @@ http.createServer(async(req,res)=>{
       if(req.method==='POST'&&upstream.ok){
         const observer=new QuotaSseObserver({onLimit:limit=>{if(requestGeneration===authGeneration&&record)inferenceLimits.note(limit);},onCompleted:()=>{if(requestGeneration===authGeneration&&record)inferenceLimits.completed(requestRevision);}});
         responseGate=new AgentNamespaceSseAdapter(JSON.parse(outgoing).model);
-        await pipeline(Readable.fromWeb(upstream.body),responseGate,observer,res);
+        // Keep the HTTP response outside pipeline's destruction set. Policy
+        // failures after headers become a terminal response.failed SSE frame.
+        observer.pipe(res);
+        upstreamStream=Readable.fromWeb(upstream.body);
+        await pipeline(upstreamStream,responseGate,observer);
         if(requestAudit)recordPrivacyAudit({...requestAudit,responseShape:responseGate.auditSummary()});
       }else await pipeline(Readable.fromWeb(upstream.body),res);
     }else res.end();
-  }catch(err){const aborted=abort.signal.aborted;const policy=err instanceof WirePolicyError;if(policy)recordPrivacyAudit({checkedAt:new Date().toISOString(),passed:false,reason:err.message});else if(responseGate?.completionValidated&&requestAudit)recordPrivacyAudit({...requestAudit,responseShape:responseGate.auditSummary()});else if(responseGate&&requestAudit){const details=new Set(['Coordinator attempted a project tool; blocked before runtime','Coordinator may spawn only an isolated Luna medium worker','Luna worker cannot spawn additional agents','Luna worker attempted an unsupported tool','Response model is not permitted','Tool call in a failed or incomplete response blocked before runtime','Incomplete model response blocked before runtime','Tool response completed before every call item finished','Final response tool calls do not match streamed calls','Terminal response omitted streamed calls without a completed empty output','Duplicate streamed tool call ID','Final response has missing or duplicate tool IDs','Final response changed a completed tool call','Final tool identity differs from streamed events','Final tool arguments differ from streamed deltas','Final tool arguments differ from argument-done event','Completed tool call differs from its streamed identity','Completed tool arguments differ from the streamed deltas','Completed tool arguments differ from argument-done event','Completed tool argument representations disagree','Oversized buffered model response','Oversized SSE event']);const message=typeof err?.message==='string'?err.message:'';recordPrivacyAudit({...requestAudit,passed:false,streamError:details.has(message)?message:aborted?'client_aborted':'response_stream_interrupted',responseShape:responseGate.auditSummary()});}if(aborted)return;if(res.headersSent){res.destroy();return;}json(res,policy?403:503,{error:{message:policy?err.message:'ChatGPT inference unavailable; check administrator connection status',type:policy?'privacy_policy_violation':err.safeCode||'broker_unavailable'}});}
+  }catch(err){const aborted=abort.signal.aborted;const policy=err instanceof WirePolicyError;if(policy)recordPrivacyAudit({checkedAt:new Date().toISOString(),passed:false,reason:err.message});else if(responseGate?.completionValidated&&requestAudit)recordPrivacyAudit({...requestAudit,responseShape:responseGate.auditSummary()});else if(responseGate&&requestAudit){const details=new Set(['Coordinator attempted a project tool; blocked before runtime','Coordinator may spawn only an isolated Luna medium worker','Luna worker cannot spawn additional agents','Luna worker attempted an unsupported tool','Response model is not permitted','Tool call in a failed or incomplete response blocked before runtime','Incomplete model response blocked before runtime','Tool response completed before every call item finished','Final response tool calls do not match streamed calls','Terminal response omitted streamed calls without a completed empty output','Duplicate streamed tool call ID','Final response has missing or duplicate tool IDs','Final response changed a completed tool call','Final tool identity differs from streamed events','Final tool arguments differ from streamed deltas','Final tool arguments differ from argument-done event','Completed tool call differs from its streamed identity','Completed tool arguments differ from the streamed deltas','Completed tool arguments differ from argument-done event','Completed tool argument representations disagree','Oversized buffered model response','Oversized SSE event']);const message=typeof err?.message==='string'?err.message:'';recordPrivacyAudit({...requestAudit,passed:false,streamError:details.has(message)?message:aborted?'client_aborted':'response_stream_interrupted',responseShape:responseGate.auditSummary()});}if(aborted)return;if(res.headersSent){if(err instanceof ResponsePolicyError&&responseGate&&!res.destroyed&&!res.writableEnded){res.write(responsePolicyFailureSse(err,requestAudit?.model||'gpt-6-astra',responseGate.lastSequenceNumber+1,{responseId:responseGate.responseId,createdAt:responseGate.responseCreatedAt}));res.end();return;}res.destroy();return;}json(res,policy?403:503,{error:{message:policy?err.message:'ChatGPT inference unavailable; check administrator connection status',type:policy?'privacy_policy_violation':err.safeCode||'broker_unavailable'}});}
 }).listen(INFERENCE_PORT,'0.0.0.0');
 
 setInterval(()=>{if(record&&state!=='reconnect_required')refresh().catch(()=>{});},60000).unref();

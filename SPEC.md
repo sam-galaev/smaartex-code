@@ -660,6 +660,8 @@ workspace-net-<id>: приватная сеть Shell↔Agent при необх�
 
 Не полагаться только на UFW: Docker NAT/published ports могут обходить интуитивные правила UFW. Настроить firewall/`DOCKER-USER` и **не публиковать** приватные контейнерные порты вообще. БД и broker не слушают публичный интерфейс.
 
+**Текущий egress контракт (2026-10-11):** Shell и Agent используют отдельный Squid. Публичный HTTPS разрешён через CONNECT на TCP 443; HTTP на TCP 80 остаётся на существующем allowlist package/Git domains. DNS для Squid ограничен двумя настроенными IPv4 resolver. Shared blocked-destination CIDR list применяется в Squid и повторяется host firewall по IP назначения: private, metadata, IANA special-purpose, Docker/workspace и адреса VPS; IPv6 выключен для proxy bridge и на host filtering запрещён для него. Новые workspace получают `NODE_USE_ENV_PROXY=1`; legacy containers получают его через versioned, non-destructive recreation после idle gate и проверки bind mounts. Реализация и smoke contract находятся в [docs/egress-network.md](docs/egress-network.md). DNS-rebinding, смешанные A/AAAA ответы и фактические kernel INPUT/forward hooks должны пройти release acceptance; не считать их доказанными статическим тестом.
+
 ### 10.5 Границы безопасности
 
 Linux containers снижают риск случайного чтения чужих данных, но не являются гарантией против zero-day container escape. Для недоверенных посторонних пользователей в будущем потребуется более жёсткая изоляция (например, microVM) и отдельная лицензированная схема AI.

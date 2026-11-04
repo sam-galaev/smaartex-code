@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic expiry cleanup for managed browser data
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=15min
+Persistent=true
+Unit=smaartex-browser-prune.service
+
+[Install]
+WantedBy=timers.target

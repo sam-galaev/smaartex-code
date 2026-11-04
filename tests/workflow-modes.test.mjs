@@ -102,6 +102,21 @@ test('a websocket initialization waits for its workspace permission change; fail
   await assert.rejects(failed,/create failed/);assert.equal(await retry,42);
 });
 
+test('a cancelled queued websocket skips initialization without releasing the active lock holder',async()=>{
+  const lock=new SessionLock(),events=[];let releaseHolder;let cancelled=false;
+  const holder=lock.run('project-a',async()=>{events.push('holder-started');await new Promise(resolve=>releaseHolder=resolve);events.push('holder-finished');});
+  const queued=lock.runCancellable('project-a',()=>cancelled,()=>events.push('queued-acquired'),async()=>{events.push('websocket-initialized');return 'bridge';});
+  const following=lock.run('project-a',async()=>{events.push('following-started');return 'done';});
+  cancelled=true;
+  await Promise.resolve();
+  assert.deepEqual(events,['holder-started']);
+  releaseHolder();
+  await holder;
+  assert.equal(await queued,undefined);
+  assert.equal(await following,'done');
+  assert.deepEqual(events,['holder-started','holder-finished','queued-acquired','following-started']);
+});
+
 test('live turn notifications override a stale interrupted rollout without inferring success',()=>{
   const {instance}=bridge();
   const persisted=[{id:'turn-root',status:'interrupted',error:null,items:[{id:'prompt',type:'userMessage'}]}];

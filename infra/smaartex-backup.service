@@ -4,4 +4,4 @@ After=smaartex.service
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=/opt/smaartex-code/scripts/backup.sh
+ExecStart=/opt/smaartex-code/scripts/backup.sh --daily

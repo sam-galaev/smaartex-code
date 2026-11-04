@@ -30,6 +30,10 @@ await request(ids[0],'files?path=.codex%2Fconfig.toml','DELETE');await request(i
 await ok(ids[0],'file','PUT',{path:'AGENTS.md',content:'Use only the current project. Review run '+Date.now()});
 const policy=await ok(ids[0],'policy');assert.equal(policy.approved,false);assert.equal((await request(ids[0],'codex/rpc','POST',{method:'thread/start',params:{model:'gpt-5.4'}})).status,409);
 await ok(ids[0],'policy/approve','POST',{digest:policy.digest});assert.equal((await ok(ids[0],'policy')).approved,true);await ok(ids[0],'codex/rpc','POST',{method:'runtime/audit',params:{}});
+await ok(ids[0],'file','PUT',{path:'AGENTS.md',content:'Changed after review. '+Date.now()});assert.equal((await ok(ids[0],'policy')).approved,false);
+const history=await ok(ids[0],'codex/rpc','POST',{method:'thread/read',params:{threadId:threads[0],includeTurns:true}});assert.equal(history.thread.id,threads[0]);
+assert.equal((await request(ids[0],'codex/rpc','POST',{method:'thread/resume',params:{threadId:threads[0]}})).status,409);
+await evidence('CTX-READ-UNAPPROVED','Existing session history remains readable after project instructions change; resuming Codex work still requires review');
 await request(ids[0],'files?path=AGENTS.md','DELETE');
 await evidence('CTX-REVIEW-LIVE','Project config override is rejected; AGENTS requires explicit digest approval, then clean audit succeeds');
 
@@ -41,10 +45,17 @@ for(const id of ids){
    await assert.rejects(()=>command(id,'shell',['curl','--noproxy','*','--connect-timeout','2','--max-time','3','--fail','--silent',address]));
  }
  await assert.rejects(()=>command(id,'shell',['getent','hosts','auth-broker']));
- const allowed=await command(id,'shell',['curl','--max-time','15','--fail','--silent','--output','/dev/null','--write-out','%{http_code}','https://registry.npmjs.org/react']);assert.equal(allowed.stdout,'200');
- await assert.rejects(()=>command(id,'shell',['curl','--max-time','8','--fail','--silent','https://example.com']));
+ for(const role of ['shell','agent']){
+  const allowed=await command(id,role,['curl','--max-time','15','--fail','--silent','--output','/dev/null','--write-out','%{http_code}','https://registry.npmjs.org/react']);assert.equal(allowed.stdout,'200');
+  const publicHttps=await command(id,role,['curl','--max-time','15','--fail','--silent','--output','/dev/null','--write-out','%{http_code}','https://example.com']);assert.equal(publicHttps.stdout,'200');
+  const opendota=await command(id,role,['curl','--max-time','20','--fail','--silent','--output','/dev/null','--write-out','%{http_code}','https://api.opendota.com/api/heroStats']);assert.equal(opendota.stdout,'200');
+  const python=await command(id,role,['python3','-c','import urllib.request; print(urllib.request.urlopen("https://api.opendota.com/api/heroStats",timeout=12).status)']);assert.equal(python.stdout.trim(),'200');
+  const node=await command(id,role,['node','-e','fetch("https://registry.npmjs.org/react").then(r=>{console.log(r.status);process.exit(r.status===200?0:1)}).catch(e=>{console.error(e.cause?.code||e.name);process.exit(2)})']);assert.equal(node.stdout.trim(),'200');
+  await assert.rejects(()=>command(id,role,['curl','--max-time','8','--fail','--silent','http://example.com']));
+  await assert.rejects(()=>command(id,role,['curl','--max-time','5','--fail','--silent','http://169.254.169.254/latest/meta-data/']));
+ }
 }
-await evidence('NETWORK-LIVE','Both shells cannot reach broker, platform, host gateway or direct internet; npm HTTPS works through allowlisted proxy and arbitrary domains are denied');
+await evidence('NETWORK-LIVE','Shell and Agent preserve denied direct/private access, public HTTPS and OpenDota work through Squid, plain HTTP stays allowlisted, and curl/Python/Node honor the fixed proxy environment');
 
 const previewServer=`import http from 'node:http';import crypto from 'node:crypto';const id=process.env.PREVIEW_MARKER;const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.setHeader('Access-Control-Allow-Origin',req.headers.origin||'*');res.setHeader('Access-Control-Allow-Credentials','true');res.setHeader('Set-Cookie','project_cookie=must_not_escape');res.end('<!doctype html><html><title>Preview '+id+'</title><h1 id="marker">PREVIEW_'+id+'</h1><script>const ws=new WebSocket(location.origin.replace("http","ws")+"/hmr");ws.onmessage=e=>{document.body.dataset.hmr=e.data};</script></html>');});server.on('upgrade',(req,socket)=>{const accept=crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: '+accept+'\\r\\n\\r\\n');const data=Buffer.from('HMR_'+id);socket.write(Buffer.concat([Buffer.from([0x81,data.length]),data]));socket.on('data',()=>{});});server.listen(3000,'0.0.0.0');`;
 for(const [i,id]of ids.entries()){

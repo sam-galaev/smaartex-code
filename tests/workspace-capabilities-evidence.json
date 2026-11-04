@@ -1,0 +1,36 @@
+{
+  "timestampUtc": "2026-10-11T18:57:08Z",
+  "imageId": "sha256:dd7bff0de06067a9900b257d9fca5a87cea7b58890c98c20753f8c6f10e19847",
+  "checks": [
+    {
+      "command": "RUN_WORKSPACE_CAPABILITIES_LIVE=1 WORKSPACE_CAPABILITIES_IMAGE=sha256:dd7bff0de06067a9900b257d9fca5a87cea7b58890c98c20753f8c6f10e19847 node --test tests/workspace-capabilities-live.mjs",
+      "exitCode": 0,
+      "result": "pass",
+      "summary": "Real apt package build and install, pending restart recovery, explicit Stop-then-Start application, runtime image config and labels, both role package manifests and binaries, persistent project and Codex-history markers, browser smoke, applied-state manager restart/orphan cleanup, duplicate request deduplication, and failed package preservation."
+    },
+    {
+      "command": "node --import tsx --test tests/package-builder.test.mjs tests/workspace-packages.test.mjs",
+      "exitCode": 0,
+      "result": "pass",
+      "summary": "11 tests passed, including Python installer compilation and controlled subprocess execution."
+    },
+    {
+      "command": "node --test tests/workspace-capabilities-live.mjs",
+      "exitCode": 0,
+      "result": "pass",
+      "summary": "Opt-in live test skipped as expected without RUN_WORKSPACE_CAPABILITIES_LIVE=1."
+    },
+    {
+      "command": "npm --workspace services/workspace-manager run check",
+      "exitCode": 0,
+      "result": "pass"
+    }
+  ],
+  "cleanup": {
+    "testOwnedContainersRemoved": true,
+    "testOwnedNetworksRemoved": true,
+    "jobTaggedImagesRemoved": true,
+    "TemporaryDataRemoved": true,
+    "productionContainersOrNetworksModified": false
+  }
+}

@@ -7,7 +7,7 @@ const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] }
 const context = await browser.newContext({ viewport: { width: 1500, height: 980 } });
 const page = await context.newPage();
 page.setDefaultTimeout(30000);
-const errors = [], requests = [], sockets = new Set();
+const errors = [], requests = [], sockets = new Set(), socketHistory = [];
 page.on('pageerror', (e) => errors.push(e.message));
 const workspace = { id: 'test-project', name: 'Smaartex Studio', status: 'running', preview_port: 3000, idle_sleep: true };
 const threads = [
@@ -21,11 +21,20 @@ const archivedThreads = {
 };
 let changes = { isRepo: true, branch: 'main', remote: 'https://github.com/example/studio.git', revision: 'revision-1', files: [{ path: 'README.md', status: 'M', staged: false, unstaged: true, untracked: false, additions: 1, deletions: 1 }] };
 let preview = { command: '', suggestedCommand: 'npm run dev -- --hostname 0.0.0.0 --port 3000', target: 'shell', port: 3000, status: 'stopped', log: '', managed: false };
-let fileContent = '# Original\n', sequence = 0;
+let fileContent = '# Original\n', sequence = 0, socketBusy = false, onNextSocket = null;
+let holdThreadRead = false, resolveDeferredRead, markDeferredReadStarted;
+let deferredReadStarted = new Promise((resolve) => { markDeferredReadStarted = resolve; });
+function deferNextThreadRead() {
+  deferredReadStarted = new Promise((resolve) => { markDeferredReadStarted = resolve; });
+  holdThreadRead = true;
+  return deferredReadStarted;
+}
 function event(method, params) { for (const ws of sockets) ws.send(JSON.stringify({ method, params, sequence: ++sequence })); }
 await page.routeWebSocket('**/ws/workspaces/**/codex', (ws) => {
   sockets.add(ws);
-  setTimeout(() => ws.send(JSON.stringify({ method: 'runtime/connected', sequence: 0, params: { busy: false, epoch: 'test', threads: {} } })), 30);
+  socketHistory.push(ws);
+  if (onNextSocket) { const callback = onNextSocket; onNextSocket = null; callback(ws); }
+  setTimeout(() => ws.send(JSON.stringify({ method: 'runtime/connected', sequence: 0, params: { busy: socketBusy, epoch: 'test', threads: {} } })), 30);
   ws.onClose(() => sockets.delete(ws));
 });
 await page.route(`${previewOrigin}/**`, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Preview ready</h1>' }));
@@ -38,12 +47,21 @@ await page.route('**/api/**', async (route) => {
   if (path === '/api/workspaces') return reply({ workspaces: [workspace, { ...workspace, id: 'other-project', name: 'Другой проект', status: 'stopped' }] });
   const base = `/api/workspaces/${workspace.id}`;
   if (path === base) return reply({ workspace });
+  if (path === `${base}/stop`) { workspace.status = 'stopped'; return reply({ ok: true }); }
+  if (path === `${base}/start`) { workspace.status = 'running'; return reply({ ok: true }); }
   if (path === `${base}/policy`) return reply({ files: [], approved: true });
   if (path === `${base}/codex/threads`) return reply({ threads });
   if (path === `${base}/codex/archives`) return reply({ archives });
   const threadId = path.match(/\/codex\/threads\/([^/]+)$/)?.[1];
   if (threadId) {
     const thread = threads.find((t) => t.id === threadId) || archivedThreads[threadId];
+    if (method === 'GET' && holdThreadRead && threadId === 'session-one') {
+      holdThreadRead = false;
+      const snapshot = structuredClone(thread);
+      markDeferredReadStarted();
+      await new Promise((resolve) => { resolveDeferredRead = resolve; });
+      return reply({ thread: { ...snapshot, activeTurn: 'late-rpc-turn' } });
+    }
     if (method === 'PATCH') { Object.assign(thread, body); if (body.reviewDrafts) thread.review_drafts = body.reviewDrafts; }
     return reply({ thread });
   }
@@ -73,12 +91,27 @@ await page.route('**/api/**', async (route) => {
 try {
   await page.goto(`${origin}/workspaces/test-project`, { waitUntil: "domcontentloaded", timeout: 120000 });
   await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  await page.locator('.codex-heading .tiny-dot.green').waitFor();
+  const historyReadCount = () => requests.filter((request) => request.method === 'GET' && request.path.endsWith('/codex/threads/session-one')).length;
+  const initialHistoryReads = historyReadCount();
+  const heldInitialRead = deferNextThreadRead();
+  await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  await heldInitialRead;
+  const beforeCoalescedRead = historyReadCount();
+  threads[0].turns = [{ id: 'fresh-turn', status: 'completed', items: [{ id: 'fresh-final', type: 'agentMessage', text: 'Свежий ответ после завершения' }] }];
+  event('runtime/connected', { busy: false, epoch: 'test', threads: {} });
+  event('turn/completed', { threadId: 'codex-one', turn: { id: 'fresh-turn', status: 'completed' }, busy: false });
+  await page.getByText('Ответ завершён', { exact: true }).waitFor();
+  assert.equal(historyReadCount(), beforeCoalescedRead, 'concurrent and forced reads should share the inflight request');
+  resolveDeferredRead();
+  await page.getByText('Свежий ответ после завершения', { exact: true }).waitFor();
+  assert.equal(historyReadCount(), initialHistoryReads + 2, 'completion during an inflight read should cause exactly one fresh follow-up');
   await page.getByLabel('Задача для Codex').fill('Черновик первой сессии');
   await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="Задача для Codex"]').value === 'Сохранившийся черновик');
   await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
   assert.equal(await page.getByLabel('Задача для Codex').inputValue(), 'Черновик первой сессии');
-  assert.equal(await page.locator('.workbench-terminal-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.workbench-terminal-toggle').count(), 0);
   await page.getByText('GPT-6 Astra · medium', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Модель Codex').count(), 0);
   assert.equal(await page.getByLabel('Уровень рассуждения').count(), 0);
@@ -152,11 +185,44 @@ try {
   assert.match(await page.getByLabel('Журнал запуска').textContent(), /Ready/);
 
   await page.getByRole('button', { name: 'Главная страница', exact: true }).click();
+  await page.getByLabel('Задача для Codex').fill('Черновик во время работы');
   event('runtime/activity', { busy: true });
   event('turn/started', { threadId: 'codex-one', turn: { id: 'active-turn' } });
+  event('item/started', { threadId: 'codex-one', item: { id: 'persisted-reply', type: 'agentMessage', text: 'Ответ до остановки среды' } });
+  await page.getByText('Ответ до остановки среды', { exact: true }).waitFor();
+  const heldLateRead = deferNextThreadRead();
+  event('runtime/connected', { busy: true, epoch: 'test', threads: { 'codex-one': { activeTurn: 'late-rpc-turn' } } });
+  await heldLateRead;
   await page.getByRole('tab', { name: 'Изменения', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.agent-working'));
   assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Остановить', exact: true }).click();
+  await page.getByText('Среда остановлена. Файлы и история сохранены.').waitFor();
+  const lateReadResponse = page.waitForResponse((response) => response.url().includes('/api/workspaces/test-project/codex/threads/session-one') && response.request().method() === 'GET');
+  resolveDeferredRead();
+  await lateReadResponse;
+  await page.waitForTimeout(50);
+  assert.equal(await page.getByText('В проекте выполняется другая задача. Можно читать сессии и готовить сообщение.').count(), 0);
+  assert.equal(await page.getByText('Codex работает…').count(), 0);
+  assert.equal(await page.getByText('Ответ до остановки среды', { exact: true }).count(), 1);
+  assert.equal(await page.getByLabel('Задача для Codex').inputValue(), 'Черновик во время работы');
+  await page.getByRole('banner').getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.waitForFunction(() => document.body.textContent.includes('Среда запущена'));
+  await page.waitForFunction(() => [...document.querySelectorAll('button[aria-label="Отправить задачу"]')].some((button) => !button.disabled));
+  assert.equal(await page.getByText('В проекте выполняется другая задача. Можно читать сессии и готовить сообщение.').count(), 0);
+  assert.equal(await page.getByText('Codex работает…').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Отправить задачу', exact: true }).isEnabled(), true);
+  assert.equal(await page.getByLabel('Задача для Codex').inputValue(), 'Черновик во время работы');
+  event('runtime/activity', { busy: true });
+  await page.getByText('В проекте выполняется другая задача. Можно читать сессии и готовить сообщение.').waitFor();
+  socketBusy = true;
+  const reconnected = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('busy websocket did not reconnect')), 10000);
+    onNextSocket = (ws) => { clearTimeout(timer); resolve(ws); };
+  });
+  socketHistory.at(-1).close();
+  await reconnected;
+  await page.getByText('В проекте выполняется другая задача. Можно читать сессии и готовить сообщение.').waitFor();
   await page.getByRole('button', { name: 'Обсуждение дизайна', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Сохранить в Git', exact: true }).isDisabled(), true);
   event('runtime/requestUserInput', { threadId: 'codex-one', requestId: 'foreign-request', questions: [{ id: 'q', header: 'Wrong', question: 'Foreign question', options: [] }] });
@@ -181,5 +247,5 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(errors.length, 0, errors.join('\n'));
   assert.ok(requests.some((r) => r.path.endsWith('/diff') && r.query.includes('scope=staged')));
-  console.log(JSON.stringify({ passed: true, checks: ['layout and portals', 'session drafts', 'stage and diff versions', 'line comments, stale rejection and rebinding', 'Monaco dirty protection', 'preview lifecycle and iframe', 'busy across sessions', 'foreign question isolation', 'plan steps and execution card', 'mobile overflow'], apiRequests: requests.length, browserErrors: errors }));
+  console.log(JSON.stringify({ passed: true, checks: ['layout and portals', 'session drafts', 'history single flight and completion refresh', 'stage and diff versions', 'line comments, stale rejection and rebinding', 'Monaco dirty protection', 'preview lifecycle and iframe', 'busy across sessions', 'foreign question isolation', 'plan steps and execution card', 'mobile overflow'], apiRequests: requests.length, browserErrors: errors }));
 } finally { await browser.close(); }

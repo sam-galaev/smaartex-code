@@ -1,7 +1,7 @@
 # Opt-in overlay. Enable only once the DNS token and certificates are ready.
 services:
   control-plane:
-    image: ${PUBLIC_CONTROL_IMAGE:-smaartex-platform:1.0.0}
+    image: smaartex-control:public-history-abort-v2
     environment:
       APP_PUBLIC_URL: https://code.smaartex.com
       PREVIEW_PUBLIC_URL: https://preview.smaartex.com
@@ -10,6 +10,12 @@ services:
     environment:
       APP_PUBLIC_URL: https://code.smaartex.com
       PREVIEW_PUBLIC_URL: https://preview.smaartex.com
+  workspace-manager:
+    image: smaartex-manager:1.0.1-image-resolution-cache-v1
+    environment:
+      RUNTIME_DIAGNOSTICS_WORKSPACE: ${RUNTIME_DIAGNOSTICS_WORKSPACE:-}
+  web:
+    image: smaartex-web:history-loading-fix-20261018-v1
   caddy:
     image: smaartex-caddy:2.11.7-cloudflare-0.2.4
     build:

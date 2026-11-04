@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, Plus, Square, MessageSquare, Archive, Pencil, Search, ShieldCheck, ChevronDown, CheckCircle2, LoaderCircle, AlertCircle, Terminal, FileCode2, Users, ListChecks, Folder, File, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -64,8 +64,19 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   const [lastPlan, setLastPlan] = useState("");
   const seq = useRef(0);
   const epoch = useRef<string | null>(null);
+  const activityScope = useRef<{ id: string; running: boolean }>({ id, running });
+  const activityGeneration = useRef(0);
+  const appliedActivityScope = useRef<{ id: string; running: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (activityScope.current.id !== id || activityScope.current.running !== running) {
+      activityScope.current = { id, running };
+      ++activityGeneration.current;
+      ++readGeneration.current;
+    }
+  }, [id, running]);
   const revision = useRef(0);
   const readGeneration = useRef(0);
+  const historyReads = useRef(new Map<string, { promise: Promise<void>; refreshAfter: boolean }>());
   const drafts = useRef<Record<string, string>>({});
   const planningPending = useRef<Record<string, boolean>>({});
   const planningSaved = useRef<Record<string, boolean>>({});
@@ -119,16 +130,22 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     }
   }, [id, saveDraft]);
   const refreshPolicy = useCallback(async () => {
-    try { setPolicy(await api(`${base}/policy`)); } catch (e) { setError(errorText(e)); }
-  }, [base]);
+    const generation = activityGeneration.current;
+    try {
+      const result = await api(`${base}/policy`);
+      if (generation === activityGeneration.current && activityScope.current?.id === id) setPolicy(result);
+    } catch (e) { if (generation === activityGeneration.current && activityScope.current?.id === id) setError(errorText(e)); }
+  }, [base, id]);
   const list = useCallback(async () => {
+    const generation = activityGeneration.current;
     try {
       const [result, archived] = await Promise.all([api(`${base}/codex/threads`), api(`${base}/codex/archives`)]);
+      if (generation !== activityGeneration.current || activityScope.current?.id !== id) return [];
       setThreads(result.threads || []);
       setArchives(archived.archives || []);
       return (result.threads || []) as ChatThread[];
-    } catch (e) { setError(errorText(e)); return []; }
-  }, [base]);
+    } catch (e) { if (generation === activityGeneration.current && activityScope.current?.id === id) setError(errorText(e)); return []; }
+  }, [base, id]);
   const watchArchiveTransfer = useCallback(async (sourceId:string, requestId:string) => {
     const watchKey=`${sourceId}:${requestId}`;if(watchedTransfers.current.has(watchKey))return;watchedTransfers.current.add(watchKey);
     try{
@@ -170,44 +187,69 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     setAnswers(pending ? answerCache.current[pending.requestId] || {} : {});
     setCustomAnswers({});
   }, [updateContextUsage]);
-  const read = useCallback(async (thread: ChatThread) => {
-    const generation = ++readGeneration.current;
-    const currentRevision = revision.current;
-    const response = await api(`${base}/codex/threads/${thread.id}`);
-    if (generation !== readGeneration.current || selectedRef.current?.id !== thread.id) return;
-    const data = response.thread || response;
-    if (data.codex_thread_id && data.codex_thread_id !== selectedRef.current.codex_thread_id) {
-      selectedRef.current = { ...selectedRef.current, codex_thread_id: data.codex_thread_id };
-      setSelected(selectedRef.current);
-      setThreads((old) => old.map((item) => item.id === thread.id ? { ...item, codex_thread_id: data.codex_thread_id } : item));
+  const read = useCallback((thread: ChatThread, forceRefresh = false): Promise<void> => {
+    const generation = readGeneration.current;
+    const key = `${generation}:${thread.id}`;
+    const existing = historyReads.current.get(key);
+    if (existing) {
+      if (forceRefresh) existing.refreshAfter = true;
+      return existing.promise;
     }
-    const nativeId = selectedRef.current.codex_thread_id || thread.id;
-    const usage = updateContextUsage(nativeId, data.contextUsage);
-    const history = threadHistory(data.thread || data);
-    if (revision.current === currentRevision) {
-      setMessages(history);
-      const active = (data.turns || []).find((t: any) => t.status === "inProgress");
-      const snapshot = { ...data, contextUsage: usage, activeTurn: data.activeTurn || active?.id || null };
-      snapshots.current[nativeId] = snapshot;
-      hydrateSnapshot(snapshot);
-      if (!data.last_plan) {
-        const planMessage = [...history].reverse().find((m) => m.role === "assistant" && proposedPlan(m.text));
-        if (planMessage) setLastPlan(proposedPlan(planMessage.text) || "");
+
+    const state = { promise: Promise.resolve(), refreshAfter: false };
+    const readOnce = async () => {
+      const currentRevision = revision.current;
+      const response = await api(`${base}/codex/threads/${thread.id}`);
+      if (generation !== readGeneration.current || selectedRef.current?.id !== thread.id) return;
+      const data = response.thread || response;
+      if (data.codex_thread_id && data.codex_thread_id !== selectedRef.current.codex_thread_id) {
+        selectedRef.current = { ...selectedRef.current, codex_thread_id: data.codex_thread_id };
+        setSelected(selectedRef.current);
+        setThreads((old) => old.map((item) => item.id === thread.id ? { ...item, codex_thread_id: data.codex_thread_id } : item));
       }
-      const last = data.turns?.at(-1);
-      if (!snapshot.activeTurn && last) setTurnState(last.status || "");
-    } else setMessages((live) => mergeHistory(history, live));
-    if (!(thread.id in drafts.current)) {
-      drafts.current[thread.id] = data.draft || "";
-      setPrompt(data.draft || "");
-    }
-    const savedPlanning=!!data.planning;
-    planningSaved.current[thread.id]=savedPlanning;
-    if(selectedRef.current&&!Object.hasOwn(planningPending.current,thread.id))selectedRef.current.planning=savedPlanning;
-    setPlanning(planningPending.current[thread.id] ?? savedPlanning);
+      const nativeId = selectedRef.current.codex_thread_id || thread.id;
+      const usage = updateContextUsage(nativeId, data.contextUsage);
+      const history = threadHistory(data.thread || data);
+      if (revision.current === currentRevision) {
+        setMessages(history);
+        const active = (data.turns || []).find((t: any) => t.status === "inProgress");
+        const snapshot = { ...data, contextUsage: usage, activeTurn: data.activeTurn || active?.id || null };
+        snapshots.current[nativeId] = snapshot;
+        hydrateSnapshot(snapshot);
+        if (!data.last_plan) {
+          const planMessage = [...history].reverse().find((m) => m.role === "assistant" && proposedPlan(m.text));
+          if (planMessage) setLastPlan(proposedPlan(planMessage.text) || "");
+        }
+        const last = data.turns?.at(-1);
+        if (!snapshot.activeTurn && last) setTurnState(last.status || "");
+      } else setMessages((live) => mergeHistory(history, live));
+      if (!(thread.id in drafts.current)) {
+        drafts.current[thread.id] = data.draft || "";
+        setPrompt(data.draft || "");
+      }
+      const savedPlanning=!!data.planning;
+      planningSaved.current[thread.id]=savedPlanning;
+      if(selectedRef.current&&!Object.hasOwn(planningPending.current,thread.id))selectedRef.current.planning=savedPlanning;
+      setPlanning(planningPending.current[thread.id] ?? savedPlanning);
+    };
+
+    state.promise = (async () => {
+      do {
+        state.refreshAfter = false;
+        try { await readOnce(); }
+        catch (error) {
+          if (!state.refreshAfter) throw error;
+        }
+      } while (state.refreshAfter && generation === readGeneration.current && selectedRef.current?.id === thread.id);
+    })().finally(() => {
+      if (historyReads.current.get(key) === state) historyReads.current.delete(key);
+    });
+    historyReads.current.set(key, state);
+    return state.promise;
   }, [base, hydrateSnapshot, updateContextUsage]);
 
   async function choose(thread: ChatThread) {
+    const generation = ++readGeneration.current;
     const oldId = selectedRef.current?.id;
     if (oldId && draftTimers.current[oldId]) void saveDraft(oldId);
     selectedRef.current = thread;
@@ -223,8 +265,8 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     setMention(null);
     setError("");
     setLoading(true);
-    try { await read(thread); } catch (e) { if (selectedRef.current?.id === thread.id) setError(errorText(e)); }
-    finally { if (selectedRef.current?.id === thread.id) setLoading(false); }
+    try { await read(thread); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
+    finally { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setLoading(false); }
   }
   function newSession() {
     const oldId = selectedRef.current?.id;
@@ -242,6 +284,9 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     hydrateSnapshot({});
   }
   useEffect(() => {
+    return () => { ++readGeneration.current; };
+  }, []);
+  useEffect(() => {
     let disposed = false;
     try { drafts.current.new = sessionStorage.getItem(`smaartex:new-draft:${id}`) || ""; setPrompt(drafts.current.new); } catch {}
     void list().then((items) => {
@@ -257,8 +302,23 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
 
 
   useEffect(() => {
-    if (!running) { setConnected(false); return; }
+    const scopeChanged = appliedActivityScope.current?.id !== id || appliedActivityScope.current?.running !== running;
+    if (scopeChanged) {
+      appliedActivityScope.current = { id, running };
+      markBusy(false);
+      setLoading(false);
+      setTurn(null);
+      setTurnState("");
+      setActiveThreads([]);
+      setQuestion(null);
+      setAnswers({});
+      setCustomAnswers({});
+      snapshots.current = {};
+    }
+    setConnected(false);
+    if (!running) return;
     let disposed = false;
+    const generation = activityGeneration.current;
     let socket: WebSocket;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
@@ -276,7 +336,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
         if (event.code !== 1008) timer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15000));
       };
       socket.onmessage = (message) => {
-        if (disposed) return;
+        if (disposed || generation !== activityGeneration.current || activityScope.current?.id !== id || !activityScope.current.running) return;
         let event: any;
         try { event = JSON.parse(message.data); } catch { return; }
         const sequence = event.sequence || event.seq;
@@ -292,7 +352,8 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
           if (current) {
             const snapshot = snapshots.current[current.codex_thread_id || current.id];
             if (snapshot) hydrateSnapshot(snapshot);
-            void read(current).catch((e) => setError(errorText(e)));
+            const selection = readGeneration.current;
+            void read(current).catch((e) => { if (selection === readGeneration.current && selectedRef.current?.id === current.id) setError(errorText(e)); });
           }
           return;
         }
@@ -351,7 +412,10 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
           if (p.turn?.id) completedTurns.current.add(p.turn.id);
           setQuestion(null); setTurn(null); setTurnState(p.turn?.status || "completed");
           if (p.turn?.error) setError(p.turn.error.message || "Codex завершил запрос с ошибкой");
-          if (current) void read(current).catch(() => {});
+          if (current) {
+            const selection = readGeneration.current;
+            void read(current, true).catch((e) => { if (selection === readGeneration.current && selectedRef.current?.id === current.id) setError(errorText(e)); });
+          }
         }
         if (event.method === "error") setError(p.error?.message || p.message || "Ошибка Codex");
       };
@@ -381,8 +445,9 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     return () => { disposed = true; };
   }, [mention?.query, running, base]);
 
-  async function create(nextPlanning: boolean, text: string) {
+  async function create(nextPlanning: boolean, text: string, generation: number): Promise<ChatThread | null> {
     const response = await post(`${base}/codex/threads`, { title: text.trim().slice(0, 70) || "Новая сессия", planning: nextPlanning });
+    if (generation !== activityGeneration.current || activityScope.current?.id !== id || !activityScope.current.running) return null;
     const thread: ChatThread = { ...response.thread, planning: nextPlanning };
     setThreads((old) => [thread, ...old]);
     selectedRef.current = thread; setSelected(thread);
@@ -400,24 +465,29 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     if (!explicitText && text === "/plan") { const next = !planning; setPlanning(next); const thread = selectedRef.current; if (thread) { thread.planning = next; persistPlanning(thread.id,next); } updatePrompt(""); return; }
     const nextPlanning = planningOverride ?? planning;
     if (!text || selectedRef.current?.archived || sending.current || loading || turn || workspaceBusyRef.current || !running || !connected) return;
+    const requestGeneration = activityGeneration.current;
     sending.current = true; setBusy(true); setError("");
     let threadId = selectedRef.current?.id;
     let optimisticId: string | undefined;
     try {
       const currentPolicy = await api(`${base}/policy`);
+      if (requestGeneration !== activityGeneration.current) return;
       setPolicy(currentPolicy);
       if (!currentPolicy.approved && currentPolicy.files?.length) { setReview(true); throw new Error("Сначала проверьте локальные инструкции проекта."); }
-      const thread = selectedRef.current || await create(nextPlanning, prompt);
+      const thread = selectedRef.current || await create(nextPlanning, prompt, requestGeneration);
+      if (requestGeneration !== activityGeneration.current || !thread) return;
       threadId = thread.id;
       clearTimeout(draftTimers.current[thread.id]);
       delete draftTimers.current[thread.id];
       await (patchQueues.current[thread.id] || Promise.resolve()).catch(() => {});
+      if (requestGeneration !== activityGeneration.current) return;
       const fingerprint = JSON.stringify([thread.id, text, nextPlanning]);
       if (retryRequest.current?.fingerprint !== fingerprint) retryRequest.current = { fingerprint, requestId: crypto.randomUUID() };
       const requestId = retryRequest.current.requestId;
       optimisticId = requestId;
       setMessages((old) => upsertMessage(old, { id: requestId, role: "user", text, optimistic: true }));
       const response = await post(`${base}/codex/threads/${thread.id}/turn`, { text, planning: nextPlanning, requestId });
+      if (requestGeneration !== activityGeneration.current) return;
       if (response.codex_thread_id && response.codex_thread_id !== thread.codex_thread_id) {
         thread.codex_thread_id = response.codex_thread_id;
         setThreads((old) => old.map((item) => item.id === thread.id ? { ...item, codex_thread_id: response.codex_thread_id } : item));
@@ -444,7 +514,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
         setTurnState(response.turn?.status || "inProgress");
       }
     } catch (e) {
-      if (!threadId || selectedRef.current?.id === threadId) {
+      if (requestGeneration === activityGeneration.current && (!threadId || selectedRef.current?.id === threadId)) {
         setError(errorText(e));
         if (optimisticId) setMessages((old) => old.filter((m) => !(m.optimistic && m.id === optimisticId)));
       }
@@ -461,10 +531,11 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   async function interrupt() {
     const thread = selectedRef.current;
     if (!thread || thread.archived || !turn) return;
+    const requestGeneration = activityGeneration.current;
     try {
       await post(`${base}/codex/threads/${thread.id}/interrupt`, { turnId: turn });
-      if (selectedRef.current?.id === thread.id) setTurnState("interrupting");
-    } catch (e) { setError(errorText(e)); }
+      if (requestGeneration === activityGeneration.current && selectedRef.current?.id === thread.id) setTurnState("interrupting");
+    } catch (e) { if (requestGeneration === activityGeneration.current) setError(errorText(e)); }
   }
   async function archive(thread: ChatThread) {
     if (!confirm("Архивировать эту сессию? История останется на сервере.")) return;
@@ -478,13 +549,13 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     } catch (e) { setError(errorText(e)); }
   }
   async function openArchive(item: ChatArchive) {
-    ++readGeneration.current;
+    const generation = ++readGeneration.current;
     const thread = { id: item.id, title: item.title, archived: true, planning: false } as ChatThread;
     selectedRef.current = thread; setSelected(thread); callbacks.current.onThreadChange?.(thread.id);
     try { localStorage.setItem(`smaartex:session:${id}`, thread.id); } catch {}
     setMessages([]); setPrompt(""); setContextUsage(null); setQuestion(null); setPlanning(false); setTurn(null); setTurnState(""); setMention(null); setMentionEntries([]); setReview(false); setSessionsOpen(false); setLoading(true); setError("");
-    try { await read(thread); } catch (e) { if (selectedRef.current?.id === thread.id) setError(errorText(e)); }
-    finally { if (selectedRef.current?.id === thread.id) setLoading(false); }
+    try { await read(thread); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
+    finally { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setLoading(false); }
   }
   async function continueArchive(archive:ChatArchive){
     let requestId=archive.transfer_request_id;

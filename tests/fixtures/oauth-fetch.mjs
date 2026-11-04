@@ -29,6 +29,17 @@ globalThis.fetch=async(input,options={})=>{
    const events=[{type:'response.output_item.added',item:{...item,arguments:''}},{type:'response.output_item.done',item},{type:'response.completed',response:{output:[item]}}];
    return new Response(events.map(event=>'event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n').join(''),{status:200,headers:{'Content-Type':'application/json'}});
   }
+  if(prompt.includes('test-fixture:additional-tools-description')){
+   const namespace=body.input?.[0]?.tools?.[1];
+   if(namespace?.type!=='namespace'||namespace.name!=='workspace_agents'||namespace.description!=='Workspace collaboration namespace')throw new Error('Fixture expected a described workspace_agents namespace at input[0].tools[1]');
+   const event={type:'response.completed',sequence_number:1,response:{id:'resp-fixture-description',status:'completed',output:[]}};
+   return new Response(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`,{status:200,headers:{'Content-Type':'text/event-stream'}});
+  }
+  if(prompt.includes('test-fixture:policy-bad-spawn')){
+   const item={id:'fixture-blocked-spawn',type:'function_call',namespace:'workspace_agents',name:'spawn_agent',arguments:'{"model":"gpt-6-luna","reasoning_effort":"low","fork_turns":"all","task":"fixture-only"}'};
+   const events=[{type:'response.created',sequence_number:0,response:{id:'resp-fixture-policy',object:'response',created_at:1700000000,status:'in_progress',model}},{type:'response.output_item.added',sequence_number:1,item:{...item,arguments:''}},{type:'response.output_item.done',sequence_number:2,item},{type:'response.completed',sequence_number:3,response:{id:'resp-fixture-policy',status:'completed',output:[item]}}];
+   return new Response(events.map(event=>'event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n').join(''),{status:200,headers:{'Content-Type':'application/json'}});
+  }
   if(prompt.includes('test-fixture:rate-limit'))return new Response(JSON.stringify({error:{message:'Test fixture quota cooldown',type:'usage_limit'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'1'}});
   if(prompt.includes('fixture-stream-quota')||prompt.includes('fixture-stream-rate')){
    const type=prompt.includes('fixture-stream-quota')?'usage_limit_exceeded':'rate_limit_exceeded';

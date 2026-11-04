@@ -1,0 +1,6 @@
+{
+  "network_name": "smaartex-browser-jobs",
+  "subnet": "172.22.0.0/24",
+  "bridge": "br-sma-browser",
+  "proxy_ip": "172.22.0.2"
+}

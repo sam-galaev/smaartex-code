@@ -1,0 +1,15 @@
+[Unit]
+Description=Smaartex isolated browser worker network policy
+After=docker.service smaartex-firewall.service
+Requires=docker.service
+Wants=smaartex-firewall.service
+PartOf=docker.service
+ConditionPathExists=/etc/smaartex/browser-gateway-enabled
+
+[Service]
+Type=oneshot
+ExecStart=/opt/smaartex-code/scripts/browser-gateway-firewall.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target docker.service

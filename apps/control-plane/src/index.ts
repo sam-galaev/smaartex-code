@@ -15,6 +15,8 @@ import {safeArchiveFailureMetadata} from '../../../packages/shared/archive-trans
 import {isLocalArchiveOperator,requestOperatorArchiveRetry,validateOperatorTransferContext} from '../../../packages/shared/archive-transfer-operator.ts';
 import {rejectLegacyMode as assertNoLegacyMode,rejectModelOverrides as assertNoModelOverrides} from '../../../packages/shared/workflow.ts';
 import {uuid,username,password,hash,equal,fault} from './security.ts';
+import {clientDisconnectSignal} from './client-disconnect.ts';
+import {upstreamAbortSignal} from './upstream-signal.ts';
 
 const app=Fastify({logger:false,bodyLimit:2*1024*1024,requestTimeout:120000});
 const manager=process.env.MANAGER_URL||'http://workspace-manager:3002';
@@ -37,12 +39,13 @@ await app.register(cookie);await app.register(websocket,{options:{maxPayload:102
 async function audit(actor:string|null,event:string,workspace:string|null=null,metadata:object={}){
  await pool.query('INSERT INTO audit_log(id,actor_user_id,event,workspace_id,safe_metadata) VALUES($1,$2,$3,$4,$5)',[randomUUID(),actor,event,workspace,metadata]);
 }
-async function upstream(base:string,key:string,path:string,method='GET',body?:unknown){
- let res:Response;try{res=await fetch(base+path,{method,headers:{authorization:`Bearer ${key}`,...(body!==undefined?{'content-type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(120000)});}catch{fault(503,'Сервис временно недоступен');}
+async function upstream(base:string,key:string,path:string,method='GET',body?:unknown,clientSignal?:AbortSignal){
+ const signal=upstreamAbortSignal(clientSignal);
+ let res:Response;try{res=await fetch(base+path,{method,headers:{authorization:`Bearer ${key}`,...(body!==undefined?{'content-type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{}),signal});}catch(error){if(clientSignal?.aborted)throw error;fault(503,'Сервис временно недоступен');}
  const data=await res!.json().catch(()=>({error:'Некорректный ответ сервиса'}));
  if(!res!.ok){const error=Object.assign(new Error(typeof data.error==='string'?data.error:typeof data.message==='string'?data.message:'Операция не выполнена'),{statusCode:res!.status,safeCode:typeof data.code==='string'&&safeManagerCodes.has(data.code)?data.code:undefined});throw error;}return data;
 }
-const m=async(path:string,method='GET',body?:unknown)=>{const result=await upstream(manager,managerKey,path,method,body);const active=path.match(/^\/workspaces\/([0-9a-f-]{36})\/(?:start|files?|git|policy|codex|preview-target)(?:[/?]|$)/);if(active)await pool.query("UPDATE workspaces SET status='running',last_active_at=now() WHERE id=$1 AND deleted_at IS NULL",[active[1]]);return result;};
+const m=async(path:string,method='GET',body?:unknown,clientSignal?:AbortSignal)=>{const result=await upstream(manager,managerKey,path,method,body,clientSignal);const active=path.match(/^\/workspaces\/([0-9a-f-]{36})\/(?:start|files?|git|policy|codex|preview-target)(?:[/?]|$)/);if(active)await pool.query("UPDATE workspaces SET status='running',last_active_at=now() WHERE id=$1 AND deleted_at IS NULL",[active[1]]);return result;};
 const b=(path:string,method='GET',body?:unknown)=>upstream(broker,brokerKey,path,method,body);
 async function session(req:any){
  const token=req.cookies[cookieName];if(typeof token!=='string'||token.length>128)fault(401,'Требуется вход');
@@ -163,6 +166,8 @@ app.register(async api=>{
  await audit(req.user.id,'workspace.created',id);const {rows}=await pool.query('SELECT * FROM workspaces WHERE id=$1',[id]);reply.code(201);return {workspace:rows[0]};
  });
  api.get('/api/workspaces/:id',async(req:any)=>{const w=await owned(req);let runtime:any;try{runtime=await m(`/workspaces/${w.id}/status`);}catch{}return {workspace:{...w,...(runtime?.status?{status:runtime.status}:{})},runtime};});
+ api.get('/api/workspaces/:id/packages',async(req:any)=>{const w=await owned(req);const result=await m(`/workspaces/${w.id}/packages`);await audit(req.user.id,'workspace.packages_viewed',w.id);return result;});
+ api.post('/api/workspaces/:id/packages',async(req:any)=>{const w=await owned(req);const packageName=z.string().min(2).max(50).regex(/^[a-z0-9][a-z0-9+.-]+$/);const input=z.object({packages:z.array(packageName).min(1).max(50)}).strict().parse(req.body);const result=await m(`/workspaces/${w.id}/packages`,'POST',input);await audit(req.user.id,'workspace.packages_requested',w.id,{packages:input.packages});return result;});
  for(const action of ['start','stop']as const)api.post(`/api/workspaces/:id/${action}`,async(req:any)=>{const w=await owned(req);const result=await m(`/workspaces/${w.id}/${action}`,'POST',{});await pool.query('UPDATE workspaces SET status=$1,last_active_at=now(),updated_at=now() WHERE id=$2',[action==='start'?'running':'stopped',w.id]);await audit(req.user.id,`workspace.${action}`,w.id);return result;});
  api.patch('/api/workspaces/:id',async(req:any)=>{const w=await owned(req);const v=z.object({name:z.string().trim().min(1).max(80).optional(),idleSleep:z.boolean().optional(),previewPort:z.literal(3000).optional(),previewTarget:z.enum(['shell','agent']).optional()}).parse(req.body);await pool.query('UPDATE workspaces SET name=$1,idle_sleep=$2,preview_port=$3,preview_target=$4,updated_at=now() WHERE id=$5',[v.name??w.name,v.idleSleep??w.idle_sleep,v.previewPort??w.preview_port,v.previewTarget??w.preview_target,w.id]);return {ok:true};});
  api.delete('/api/workspaces/:id',async(req:any)=>{const w=await owned(req);if(req.body?.confirm!==w.name)fault(400,'Введите имя workspace для подтверждения');await m(`/workspaces/${w.id}`,'DELETE');await pool.query("UPDATE workspaces SET deleted_at=now(),status='stopped' WHERE id=$1",[w.id]);await audit(req.user.id,'workspace.quarantined',w.id);return {ok:true};});
@@ -199,7 +204,14 @@ app.register(async api=>{
  });
  api.get('/api/workspaces/:id/codex/archive-transfers/:requestId',async(req:any)=>{const w=await owned(req);const requestId=uuid.parse(req.params.requestId);const {rows}=await pool.query('SELECT request_id,status,new_thread_id,error,updated_at FROM archive_transfers WHERE workspace_id=$1 AND request_id=$2',[w.id,requestId]);if(!rows.length)fault(404,'Перенос архива не найден');return {transfer:rows[0]};});
  api.post('/api/workspaces/:id/codex/threads',async(req:any)=>{const w=await owned(req);rejectLegacyMode(req.body);rejectModelOverrides(req.body);const input=z.object({title:z.string().trim().min(1).max(100).default('Новая сессия'),planning:z.boolean().default(false)}).strict().parse(req.body);const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/start',params:{planning:input.planning}});const t=r.thread||r.result?.thread;if(!t?.id)fault(502,'Codex не вернул сессию');const id=randomUUID();const {rows}=await pool.query('INSERT INTO codex_threads(id,workspace_id,codex_thread_id,title,model,planning,policy_version) VALUES($1,$2,$3,$4,$5,$6,1) RETURNING *',[id,w.id,t.id,input.title,'gpt-6-astra',input.planning]);await touch(w.id);return {thread:rows[0]};});
- api.get('/api/workspaces/:id/codex/threads/:threadId',async(req:any)=>{const {w,t}=await thread(req,true);const prep=await pool.query('SELECT 1 FROM archive_transfers WHERE workspace_id=$1 AND new_thread_id=$2 AND status<>$3 LIMIT 1',[w.id,t.id,'completed']);if(prep.rows.length&&t.archived)fault(404,'Подготовительная сессия недоступна');const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/read',params:{threadId:t.codex_thread_id,includeTurns:true,archiveRead:!!t.archived||t.policy_version!==1}});const native=r.thread||r.result?.thread||{};const hidden=new Set(Array.isArray(t.internal_turn_ids)?t.internal_turn_ids:[]);if(Array.isArray(native.turns))native.turns=native.turns.filter((turn:any)=>!hidden.has(turn.id));return {thread:{...t,...native,id:t.id,codex_thread_id:t.codex_thread_id}};});
+ api.get('/api/workspaces/:id/codex/threads/:threadId',async(req:any,reply:any)=>{
+  const disconnect=clientDisconnectSignal(req,reply);
+  try{
+   const {w,t}=await thread(req,true);const prep=await pool.query('SELECT 1 FROM archive_transfers WHERE workspace_id=$1 AND new_thread_id=$2 AND status<>$3 LIMIT 1',[w.id,t.id,'completed']);if(prep.rows.length&&t.archived)fault(404,'Подготовительная сессия недоступна');
+   const r=await m(`/workspaces/${w.id}/codex/rpc`,'POST',{method:'thread/read',params:{threadId:t.codex_thread_id,includeTurns:true,archiveRead:!!t.archived||t.policy_version!==1}},disconnect.signal);
+   const native=r.thread||r.result?.thread||{};const hidden=new Set(Array.isArray(t.internal_turn_ids)?t.internal_turn_ids:[]);if(Array.isArray(native.turns))native.turns=native.turns.filter((turn:any)=>!hidden.has(turn.id));return {thread:{...t,...native,id:t.id,codex_thread_id:t.codex_thread_id}};
+  }finally{disconnect.dispose();}
+ });
  api.patch('/api/workspaces/:id/codex/threads/:threadId',async(req:any)=>{
   const {t}=await thread(req);rejectLegacyMode(req.body);rejectModelOverrides(req.body);const v=z.object({title:z.string().trim().min(1).max(100).optional(),planning:z.boolean().optional(),draft:z.string().max(100000).optional(),reviewDrafts:z.array(reviewDraftSchema).max(100).optional()}).strict().parse(req.body);
   const {rows}=await pool.query('UPDATE codex_threads SET title=COALESCE($2,title),planning=COALESCE($3,planning),draft=COALESCE($4,draft),review_drafts=COALESCE($5::jsonb,review_drafts) WHERE id=$1 RETURNING *',[t.id,v.title??null,v.planning??null,v.draft??null,v.reviewDrafts===undefined?null:JSON.stringify(v.reviewDrafts)]);return {thread:rows[0]};
@@ -252,7 +264,7 @@ app.post('/internal/operator/archive-transfer/retry',async(req:any)=>{
  };
  return requestOperatorArchiveRetry(repo,context,input,runArchiveTransfer);
 });
-for(const channel of ['terminal','codex'])app.get(`/ws/workspaces/:id/${channel}`,{websocket:true,preValidation:async(req:any)=>{originCheck(req);req.user=await session(req);await owned(req);}},(client,req:any)=>{
+for(const channel of ['codex'])app.get(`/ws/workspaces/:id/${channel}`,{websocket:true,preValidation:async(req:any)=>{originCheck(req);req.user=await session(req);await owned(req);}},(client,req:any)=>{
  const set=sockets.get(req.user.session_id)||new Set<WebSocket>();set.add(client);sockets.set(req.user.session_id,set);
  let remote:WebSocket|undefined;let pending:Buffer[]=[];let alive=true;let runtimeSeen=false;
  const ping=setInterval(async()=>{try{await session(req);if(!alive){client.terminate();return;}alive=false;client.ping();await touch(req.params.id);}catch{client.close(1008,'Session expired');}},30000);

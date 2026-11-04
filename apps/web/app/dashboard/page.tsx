@@ -265,7 +265,7 @@ function Dashboard() {
                 </div>
                 <h2>{w.name}</h2>
                 <p className="small muted">
-                  Изолированный проект · Codex + Terminal
+                  Изолированный проект · Codex
                 </p>
                 <div className="project-card-foot">
                   <span className="small muted">
