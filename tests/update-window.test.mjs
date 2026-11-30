@@ -11,3 +11,16 @@ test('local Monday 03:00 starts and 05:00 ends for all requested cities, summer 
  }
 });
 test('unknown timezone never silently schedules in UTC',()=>{assert.equal(validTimezone('invalid'),false);assert.equal(updateWindow(null).open,false);assert.equal(nextUpdateWindow(null),null);});
+test('a search spanning days reuses its formatter and preserves quarter-hour boundaries',()=>{
+ const original=Intl.DateTimeFormat;
+ let constructions=0;
+ Intl.DateTimeFormat=new Proxy(original,{construct(target,args){constructions++;return Reflect.construct(target,args);}});
+ try{
+  assert.equal(nextUpdateWindow('Asia/Kathmandu',new Date('2026-10-27T12:00:00Z')),'2026-11-01T21:15:00.000Z');
+  assert.equal(constructions,1);
+ }finally{Intl.DateTimeFormat=original;}
+});
+test('inside the window the original instant is retained',()=>{
+ const instant=new Date('2026-10-26T02:08:37.010Z');
+ assert.equal(nextUpdateWindow('Europe/Paris',instant),instant.toISOString());
+});

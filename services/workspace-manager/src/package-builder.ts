@@ -1,5 +1,6 @@
 import Docker from 'dockerode';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Duplex } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import type { PackageImages, PackageManifest } from './packages.ts';
 
 export const PACKAGE_INSTALL_SCRIPT = String.raw`import json, os, re, subprocess, sys
@@ -112,24 +113,25 @@ export class DockerPackageBuilder {
         NetworkingConfig: { EndpointsConfig: { [this.options.proxyNetwork]: { IPAMConfig: { IPv4Address: this.options.builderIp } } } }
       });
       try {
-        const stream = await container.attach({ stream: true, stdout: true, stderr: true });
-        const output = new PassThrough();
+        const stream = await container.attach({ stream: true, stdout: true, stderr: true }) as Duplex;
+        const output = new PassThrough().setEncoding('utf8');
         const stderr = new PassThrough();
         stderr.resume();
         this.options.docker.modem.demuxStream(stream, output, stderr);
-        const attachedOutputEnded = new Promise<void>((resolve, reject) => {
-          stream.once('end', resolve);
-          stream.once('error', reject);
-        });
+        const attachedOutputEnded = finished(stream, {writable:false, cleanup:true});
         let text = '';
-        output.on('data', chunk => { text += chunk.toString(); if (text.length > 64 * 1024) text = text.slice(-64 * 1024); });
-        await container.start();
+        output.on('data', chunk => { text += chunk; if (text.length > 64 * 1024) text = text.slice(-64 * 1024); });
         const timeoutMs = this.options.timeoutMs ?? 5 * 60_000;
         let timeout: ReturnType<typeof setTimeout>;
         const timedOut = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new PackageBuildError('timeout')), timeoutMs); timeout.unref?.(); });
         let result: { StatusCode: number };
-        try { result = await Promise.race([Promise.all([container.wait(), attachedOutputEnded]).then(([status]) => status), timedOut]); }
-        finally { clearTimeout(timeout!); }
+        try {
+          const run = container.start().then(() => container.wait());
+          result = await Promise.race([Promise.all([run, attachedOutputEnded]).then(([status]) => status), timedOut]);
+        } finally {
+          clearTimeout(timeout!);
+          stream.destroy();
+        }
         if (result.StatusCode !== 0) throw new PackageBuildError(result.StatusCode === 24 ? 'repository' : result.StatusCode === 27 ? 'install' : result.StatusCode === 25 ? 'audit' : 'builder');
         const line = text.split(/\r?\n/).find(value => value.startsWith('SMAARTEX_MANIFEST:'));
         if (!line) throw new PackageBuildError('manifest');

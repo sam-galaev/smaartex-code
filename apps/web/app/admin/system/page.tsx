@@ -1,7 +1,8 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Activity, HardDrive, RefreshCw, Server, Clock3 } from "lucide-react";
 import { api, errorText, dateText } from "@/lib/api";
+import { useVisibleRefresh } from "@/lib/use-visible-refresh";
 import { RequireSession } from "@/lib/session";
 import { AppShell, ErrorBanner, Status } from "@/components/ui";
 const gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -9,22 +10,19 @@ function System() {
   const [health, setHealth] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
   const [error, setError] = useState("");
-  const refresh = useCallback(async () => {
+  const readStatus = useCallback(async (signal: AbortSignal) => {
     const results = await Promise.allSettled([
-      api("/api/admin/system/health"),
-      api("/api/admin/system/logs"),
+      api("/api/admin/system/health", { signal }),
+      api("/api/admin/system/logs", { signal }),
     ]);
+    if (signal.aborted) return;
     if (results[0].status === "fulfilled") setHealth(results[0].value);
     else setError(errorText(results[0].reason));
     if (results[1].status === "fulfilled")
       setLogs(results[1].value.events || results[1].value.logs || []);
     else setError(errorText(results[1].reason));
   }, []);
-  useEffect(() => {
-    void refresh();
-    const t = setInterval(() => void refresh(), 15000);
-    return () => clearInterval(t);
-  }, [refresh]);
+  const refresh = useVisibleRefresh(readStatus, 15000);
   const r = health?.resources;
   return (
     <AppShell>

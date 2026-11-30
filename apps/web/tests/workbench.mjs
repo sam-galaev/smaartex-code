@@ -47,6 +47,7 @@ await page.route('**/api/**', async (route) => {
   if (path === '/api/workspaces') return reply({ workspaces: [workspace, { ...workspace, id: 'other-project', name: 'Другой проект', status: 'stopped' }] });
   const base = `/api/workspaces/${workspace.id}`;
   if (path === base) return reply({ workspace });
+  if (path === `${base}/activity` && method === 'POST') return reply({ ok: true });
   if (path === `${base}/stop`) { workspace.status = 'stopped'; return reply({ ok: true }); }
   if (path === `${base}/start`) { workspace.status = 'running'; return reply({ ok: true }); }
   if (path === `${base}/policy`) return reply({ files: [], approved: true });
@@ -138,7 +139,7 @@ try {
   await page.getByRole('button', { name: 'В коммите', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.diff-scope [aria-pressed="true"]')?.textContent === 'В коммите');
   await page.getByRole('button', { name: 'Все', exact: true }).click();
-  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click({ force: true });
+  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click();
   await page.getByLabel('Что нужно изменить?').fill('Сделай заголовок понятнее');
   await page.getByRole('button', { name: 'Добавить замечание', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить замечания в сообщение', exact: true }).click();
@@ -150,7 +151,7 @@ try {
   await page.getByRole('button', { name: 'Перепривязать к строке', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Добавить замечания в сообщение', exact: true }).isDisabled(), true);
   await page.getByRole('button', { name: 'Перепривязать к строке', exact: true }).click();
-  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click({ force: true });
+  await page.getByRole('button', { name: 'Замечание к строке 1', exact: true }).last().click();
   assert.equal(await page.getByLabel('Что нужно изменить?').inputValue(), 'Сделай заголовок понятнее');
   await page.getByRole('button', { name: 'Добавить замечание', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.review-stale'));
@@ -168,7 +169,7 @@ try {
   await page.getByRole('tab', { name: 'Изменения', exact: true }).click();
   await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
   assert.equal(await page.locator('.dirty-dot').count(), 1);
-  assert.match(await page.locator('.monaco-editor .view-lines').textContent(), /Unsaved/);
+  await page.waitForFunction(() => document.querySelector('.monaco-editor .view-lines')?.textContent.includes('Unsaved'));
   page.once('dialog', (dialog) => dialog.dismiss());
   await page.getByRole('link', { name: 'Другой проект', exact: true }).click();
   assert.match(page.url(), /test-project$/);
@@ -176,6 +177,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.dirty-dot'));
   assert.match(fileContent, /Unsaved editor draft/);
 
+  assert.ok(!requests.some((r) => r.path.endsWith('/preview') || r.path.endsWith('/preview-ticket')), 'hidden preview must stay idle until selected');
   await page.getByRole('tab', { name: 'Превью', exact: true }).click();
   await page.getByRole('button', { name: /^Использовать:/ }).click();
   assert.match(await page.getByLabel('Команда запуска превью').inputValue(), /--hostname/);

@@ -7,13 +7,13 @@ for name,uid in [('smaartex-app',1001),('smaartex-broker',1002),('smaartex-previ
  except KeyError:
   import subprocess
   subprocess.run(['useradd','--system','--uid',str(uid),'--no-create-home','--shell','/usr/sbin/nologin',name],check=True)
-for rel in ['secrets/app','secrets/openai','manager','users','workspaces','backups','logs']:
+for rel in ['secrets/app','secrets/openai','manager','users','workspaces','logs']:
  p=root/rel;p.mkdir(parents=True,exist_ok=True);p.chmod(0o700)
 p=root/'secrets/openai';os.chown(p,1002,1002)
 for p in p.rglob('*'):
  os.chown(p,1002,1002,follow_symlinks=False)
  if not p.is_symlink():p.chmod(0o700 if p.is_dir() else 0o600)
-for name,uid in [('postgres_password',1001),('manager_key',0),('broker_key',1002),('vault_key',1002),('backup_key',0)]:
+for name,uid in [('postgres_password',1001),('manager_key',0),('broker_key',1002),('vault_key',1002)]:
  p=root/'secrets/app'/name
  if not p.exists():
   with p.open('x') as f:f.write(secrets.token_urlsafe(48))

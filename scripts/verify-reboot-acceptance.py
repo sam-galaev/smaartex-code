@@ -6,7 +6,6 @@ import fcntl
 import json
 import os
 import pathlib
-import re
 import signal
 import subprocess
 import sys
@@ -93,40 +92,11 @@ def report_status(report):
             'inferenceAttempted': report.get('inferenceAttempted', False), 'evidence': str(EVIDENCE)}
 
 
-def update_deployment_report(report, destination=None):
-    required = {'PERSIST-02-BOOT-ID', 'PERSIST-02-READ-ONLY', 'PERSIST-02-EXISTING-SESSIONS', 'PERSIST-02'}
-    passed = {item.get('id') for item in report.get('results', []) if item.get('status') == 'PASS'}
-    if report.get('mode') != 'live-not-fixture' or report.get('status') != 'PASS' or report.get('rebootObserved') is not True or not required.issubset(passed):
-        return False
-    destination = destination or ROOT / 'DEPLOYMENT_REPORT.md'
-    source = destination.read_text()
-    source, count = re.subn(r'^\| PERSIST-02 \|.*$', '| PERSIST-02 | PASS | Реальное изменение kernel boot ID, автоматический запуск сервисов, сохранность данных и успешный resume/Node execution двух прежних сессий после reboot. Evidence: `tests/reboot-live-evidence.json`. |', source, flags=re.MULTILINE)
-    if count != 1:
-        return False
-    statuses = re.findall(r'^\| (?:AUTH|CTX|ISO|GIT|PERSIST|PREVIEW|OPS)-\d+ \| (?:\*\*)?(PASS|BLOCKED|FAIL)(?:\*\*)? \|', source, flags=re.MULTILINE)
-    if len(statuses) != 28:
-        return False
-    summary = f"{statuses.count('PASS')} PASS, {statuses.count('BLOCKED')} BLOCKED, {statuses.count('FAIL')} FAIL"
-    source = re.sub(r'\b\d+ PASS, \d+ BLOCKED, \d+ FAIL\b', summary, source)
-    source = source.replace('Фактический reboot VPS также не выполнялся. Эти проверки отмечены BLOCKED, а не PASS.', 'Фактическая перезагрузка VPS проверена автоматически. Оставшиеся GitHub-проверки отмечены BLOCKED.')
-    source = source.replace('Текущий baseline прошёл с `rebootObserved:false`; это не PASS actual host reboot. После настоящего reboot дополнительно откройте старый проект и выполните `thread/resume`/реальный turn с подключённым ChatGPT.', 'Автоматическая проверка зафиксировала `rebootObserved:true`, восстановление сервисов/данных и реальные turns в обеих сохранённых сессиях. Результат: `tests/reboot-live-evidence.json`.')
-    source = source.replace('провести reboot в согласованное окно; ', '')
-    fd, temporary = tempfile.mkstemp(prefix='.deployment-report-', dir=destination.parent)
-    try:
-        os.fchmod(fd, 0o644)
-        with os.fdopen(fd, 'w') as output:
-            output.write(source); output.flush(); os.fsync(output.fileno())
-        os.replace(temporary, destination)
-    finally:
-        if os.path.exists(temporary): os.unlink(temporary)
-    return True
-
-
 def finish(report, marker, actual_attempt):
     report['finishedAt'] = now()
     if report.get('status') == 'PASS':
-        try: report['deploymentReportUpdated'] = update_deployment_report(report)
-        except Exception: report['deploymentReportUpdated'] = False
+        # Keep the evidence field for existing readers. The deployment guide is maintained separately.
+        report['deploymentReportUpdated'] = False
     atomic_json(EVIDENCE, report)
     atomic_json(LATEST, report)
     if actual_attempt:

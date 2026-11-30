@@ -22,17 +22,14 @@ const fs=require('node:fs');
 NODE
 }
 
-# The first gate must succeed before creating backups, building images, or
-# changing host rules. Repeat immediately before the live service transition.
+# The first gate must succeed before building images or changing host rules.
+# Repeat immediately before the live service transition.
 check_idle_workspaces
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-backup="/srv/smaartex-code/backups/egress-release-$stamp"
-mkdir -m 700 -p "$backup/config"
-cp infra/squid.conf infra/egress-blocked-addresses.txt infra/egress-policy-revision infra/egress.Dockerfile infra/egress-entrypoint.sh infra/compose.yaml scripts/firewall.sh scripts/compose.sh scripts/deploy-egress.sh scripts/egress-entrypoint-smoke.sh scripts/egress-client-smoke.sh "$backup/config/"
-install -m 600 infra/.env "$backup/config/infra.env"
-iptables-save > "$backup/iptables.v4"
-ip6tables-save > "$backup/iptables.v6"
-ipset save > "$backup/ipsets"
+umask 077
+release="/srv/smaartex-code/releases/egress-release-$stamp"
+mkdir -p -- /srv/smaartex-code/releases
+mkdir -- "$release"
 old_egress_image_id=$(docker inspect smaartex-egress --format '{{.Image}}')
 old_platform_image_id=$(docker inspect smaartex-manager --format '{{.Image}}')
 old_control_image_id=$(docker inspect smaartex-control --format '{{.Image}}')
@@ -45,9 +42,8 @@ rollback_control="smaartex-control:rollback-$stamp"
 docker image tag "$old_egress_image_id" "$rollback_egress"
 docker image tag "$old_platform_image_id" "$rollback_platform"
 docker image tag "$old_control_image_id" "$rollback_control"
-chmod 600 "$backup"/iptables.v4 "$backup"/iptables.v6 "$backup"/ipsets
-printf 'egress_ref=%s\negress_image_id=%s\nplatform_ref=%s\nplatform_image_id=%s\ncontrol_ref=%s\ncontrol_image_id=%s\n' "$egress_image_ref" "$old_egress_image_id" "$platform_image_ref" "$old_platform_image_id" "$control_image_ref" "$old_control_image_id" > "$backup/images.txt"
-chmod 600 "$backup/images.txt"
+printf 'egress_ref=%s\negress_image_id=%s\nplatform_ref=%s\nplatform_image_id=%s\ncontrol_ref=%s\ncontrol_image_id=%s\n' "$egress_image_ref" "$old_egress_image_id" "$platform_image_ref" "$old_platform_image_id" "$control_image_ref" "$old_control_image_id" > "$release/images.txt"
+chmod 600 "$release/images.txt"
 
 deployment_started=0
 keep_egress=0
@@ -55,10 +51,10 @@ rollback_on_failure(){
   result=$?
   if [[ "$result" -eq 0 || "$deployment_started" -eq 0 || "$keep_egress" -eq 1 ]]; then return; fi
   if ! check_idle_workspaces; then
-    echo "Rollback is pending; no running service was restarted. Rollback artifacts: $backup" >&2
+    echo "Rollback is pending; no running service was restarted. Image manifest: $release/images.txt" >&2
     return
   fi
-  echo "Release failed; restoring image tags from $backup while retaining the new destination deny firewall policy." >&2
+  echo "Release failed; restoring prior image tags listed in $release/images.txt while retaining the new destination deny firewall policy." >&2
   docker image tag "$rollback_egress" "$egress_image_ref" || true
   docker image tag "$rollback_platform" "$platform_image_ref" || true
   docker image tag "$rollback_control" "$control_image_ref" || true
@@ -116,8 +112,8 @@ docker run --rm --network "$smoke_network" \
 # the manager reload; the managed environment migration waits for Stop/Start.
 if ! check_idle_workspaces; then
   keep_egress=1
-  echo "Egress release is live; manager/control-plane reload is pending until workspaces are idle. Rollback image/config: $backup" >&2
+  echo "Egress release is live; manager/control-plane reload is pending until workspaces are idle. Image manifest: $release/images.txt" >&2
   exit 75
 fi
 scripts/compose.sh up -d --no-deps workspace-manager control-plane
-echo "Egress and runtime policy released. Rollback artifacts: $backup"
+echo "Egress and runtime policy released. Image manifest: $release/images.txt"

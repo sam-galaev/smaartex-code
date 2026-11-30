@@ -78,6 +78,9 @@ ipset flush smaartex-egress-dns4-next
 ipset create smaartex-railway-ssh4 hash:ip family inet -exist
 ipset create smaartex-railway-ssh4-next hash:ip family inet -exist
 ipset flush smaartex-railway-ssh4-next
+ipset create smaartex-supabase-pool4 hash:ip family inet -exist
+ipset create smaartex-supabase-pool4-next hash:ip family inet -exist
+ipset flush smaartex-supabase-pool4-next
 
 for slot in $(seq 0 $((WORKSPACE_EGRESS_SLOTS-1))); do
   ipset add smaartex-preview-next "10.203.$slot.4" -exist
@@ -114,6 +117,14 @@ while read -r address _; do
   ipset add smaartex-railway-ssh4-next "$address" -exist
 done < <(timeout 5 getent ahostsv4 ssh.railway.com || true)
 
+# PostgreSQL CONNECT is separately scoped to L3K066 in Squid. At the host
+# boundary permit only this pooler's current public addresses on 5432/6543.
+while read -r address _; do
+  [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
+  ipset test smaartex-egress-block4-next "$address" >/dev/null 2>&1 && continue
+  ipset add smaartex-supabase-pool4-next "$address" -exist
+done < <(timeout 5 getent ahostsv4 aws-0-eu-west-1.pooler.supabase.com || true)
+
 # Use the Compose .env values (same source of truth as the container DNS
 # setting), so installation can complete the host firewall before the first
 # proxy container exists. Only IPv4 literals are accepted; no DNS is needed to
@@ -133,7 +144,7 @@ done
 
 # Swap complete sets atomically so a refresh never leaves the live deny set
 # empty while the firewall is already enforcing it.
-for name in smaartex-preview smaartex-egress-aliases smaartex-egress-block4 smaartex-egress-block6 smaartex-egress-dns4 smaartex-railway-ssh4; do
+for name in smaartex-preview smaartex-egress-aliases smaartex-egress-block4 smaartex-egress-block6 smaartex-egress-dns4 smaartex-railway-ssh4 smaartex-supabase-pool4; do
   ipset swap "$name-next" "$name"
   ipset flush "$name-next"
 done
@@ -170,6 +181,8 @@ iptables-restore --wait 5 --noflush <<EOF
 -A SMAARTEX-EGRESS -m set --match-set smaartex-egress-aliases src -p tcp -m set --match-set smaartex-egress-dns4 dst --dport 53 -j RETURN
 -A SMAARTEX-EGRESS -s $PROXY_NET -p tcp --dport 22 -m set --match-set smaartex-railway-ssh4 dst -j RETURN
 -A SMAARTEX-EGRESS -m set --match-set smaartex-egress-aliases src -p tcp --dport 22 -m set --match-set smaartex-railway-ssh4 dst -j RETURN
+-A SMAARTEX-EGRESS -s $PROXY_NET -p tcp -m multiport --dports 5432,6543 -m set --match-set smaartex-supabase-pool4 dst -j RETURN
+-A SMAARTEX-EGRESS -m set --match-set smaartex-egress-aliases src -p tcp -m multiport --dports 5432,6543 -m set --match-set smaartex-supabase-pool4 dst -j RETURN
 -A SMAARTEX-EGRESS -s $PROXY_NET -p tcp -m multiport --dports 80,443 -m set ! --match-set smaartex-egress-block4 dst -j RETURN
 -A SMAARTEX-EGRESS -m set --match-set smaartex-egress-aliases src -p tcp -m multiport --dports 80,443 -m set ! --match-set smaartex-egress-block4 dst -j RETURN
 -A SMAARTEX-EGRESS -s $PROXY_NET -j DROP

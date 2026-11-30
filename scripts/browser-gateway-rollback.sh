@@ -12,24 +12,34 @@ snapshot_workspaces(){
   done | sort
 }
 before=$(snapshot_workspaces)
-maintenance_file="$ROOT/manager/browser-controller-maintenance"
+manager_state=/srv/smaartex-code/manager
+maintenance_file="$manager_state/browser-controller-maintenance"
 maintenance_created=0
 cleanup(){ if (( maintenance_created == 1 )); then rm -f "$maintenance_file"; fi; }
 trap cleanup EXIT
 
 if docker inspect smaartex-browser-controller >/dev/null 2>&1; then
   controller_identity=$(docker inspect --format '{{.Name}}|{{.Config.Image}}|{{index .Config.Labels "smaartex.browser"}}' smaartex-browser-controller)
-  [[ "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-gateway:1.0.0|controller' ]] || { echo 'Refusing rollback: browser controller identity does not match this gateway.' >&2; exit 1; }
+  [[ "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-gateway:1.0.0|controller' || "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-controller:1.0.0|controller' ]] || { echo 'Refusing rollback: browser controller identity does not match this gateway.' >&2; exit 1; }
 fi
 uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
-while IFS= read -r id; do
-  [[ -n "$id" ]] || continue
-  relay_json=$(docker inspect "$id")
-  relay_identity=$(jq -r '.[0] | [.Name,.Config.Image,.Config.Labels["smaartex.browser"],.Config.Labels["smaartex.workspace"],.Config.Labels["smaartex.role"]] | @tsv' <<<"$relay_json")
-  IFS=$'\t' read -r name image kind workspace role <<<"$relay_identity"
-  [[ "$workspace" =~ $uuid_re && ( "$role" == shell || "$role" == agent ) && "$name" == "/smaartex-browser-relay-${workspace}-${role}" && "$image" == smaartex-browser-gateway:1.0.0 && "$kind" == relay ]] || { echo 'Refusing rollback: a labeled relay has unexpected identity.' >&2; exit 1; }
-  jq -e --arg source "$ROOT/manager/browser-relays/$workspace/$role.json" '.[0].Mounts|length==1 and .[0].Source==$source and .[0].Destination=="/run/browser-relay/config.json" and .[0].RW==false' <<<"$relay_json" >/dev/null || { echo 'Refusing rollback: relay mount ownership could not be verified.' >&2; exit 1; }
-done < <(docker ps -aq --filter label=smaartex.browser=relay)
+inspect_relays(){
+  local id ids relay_json relay_identity name image kind workspace role
+  relay_ids=()
+  relay_configs=()
+  ids=$(docker ps -aq --filter label=smaartex.browser=relay)
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    relay_json=$(docker inspect "$id")
+    relay_identity=$(jq -r '.[0] | [.Name,.Config.Image,.Config.Labels["smaartex.browser"],.Config.Labels["smaartex.workspace"],.Config.Labels["smaartex.role"]] | @tsv' <<<"$relay_json")
+    IFS=$'\t' read -r name image kind workspace role <<<"$relay_identity"
+    [[ "$workspace" =~ $uuid_re && ( "$role" == shell || "$role" == agent ) && "$name" == "/smaartex-browser-relay-${workspace}-${role}" && "$image" == smaartex-browser-gateway:1.0.0 && "$kind" == relay ]] || { echo 'Refusing rollback: a labeled relay has unexpected identity.' >&2; exit 1; }
+    jq -e --arg source "$manager_state/browser-relays/$workspace/$role.json" '.[0].Mounts|length==1 and .[0].Type=="bind" and .[0].Source==$source and .[0].Destination=="/run/browser-relay/config.json" and .[0].RW==false' <<<"$relay_json" >/dev/null || { echo 'Refusing rollback: relay mount ownership could not be verified.' >&2; exit 1; }
+    relay_ids+=("$id")
+    relay_configs+=("$manager_state/browser-relays/$workspace/$role.json")
+  done <<<"$ids"
+}
+inspect_relays
 node scripts/browser-gateway-cleanup.mjs --check
 if docker network inspect smaartex-browser-jobs >/dev/null 2>&1; then
   network_json=$(docker network inspect smaartex-browser-jobs)
@@ -40,12 +50,12 @@ if docker network inspect smaartex-browser-jobs >/dev/null 2>&1; then
 fi
 
 if docker inspect smaartex-browser-controller >/dev/null 2>&1 && [[ "$(docker inspect smaartex-browser-controller --format '{{.State.Status}}')" == running ]]; then
-  mkdir -p "$ROOT/manager"
+  mkdir -p "$manager_state"
   if [[ ! -e "$maintenance_file" ]]; then touch "$maintenance_file";maintenance_created=1;fi
   drained=0
   for attempt in $(seq 1 120); do
-    snapshot=$(docker exec smaartex-browser-controller node -e 'fetch("http://127.0.0.1:3003/healthz").then(r=>r.json()).then(x=>process.stdout.write(`${x.queue.active}/${x.queue.queued}/${x.queue.admissions}`)).catch(()=>process.stdout.write("unavailable"))' 2>/dev/null || printf unavailable)
-    if [[ "$snapshot" == '0/0/0' ]]; then drained=1;break;fi
+    snapshot=$(docker exec smaartex-browser-controller node -e 'fetch("http://127.0.0.1:3003/healthz").then(r=>r.json()).then(x=>process.stdout.write(`${x.maintenance}/${x.queue.active}/${x.queue.queued}/${x.queue.admissions}`)).catch(()=>process.stdout.write("unavailable"))' 2>/dev/null || printf unavailable)
+    if [[ "$snapshot" == 'true/0/0/0' ]]; then drained=1;break;fi
     sleep 1
   done
   (( drained == 1 )) || { echo 'Browser gateway did not drain active jobs and in-flight admissions; no rollback was attempted.' >&2; exit 75; }
@@ -54,13 +64,10 @@ if docker inspect smaartex-browser-controller >/dev/null 2>&1 && [[ "$(docker in
 fi
 node scripts/browser-gateway-cleanup.mjs
 
-while IFS= read -r id; do
-  [[ -n "$id" ]] || continue
-  labels=$(docker inspect --format '{{ index .Config.Labels "smaartex.browser" }}|{{ index .Config.Labels "smaartex.workspace" }}|{{ index .Config.Labels "smaartex.role" }}|{{ .Config.Image }}|{{ .Name }}' "$id" 2>/dev/null || true)
-  IFS='|' read -r kind workspace role image name <<<"$labels"
-  [[ "$kind" == relay && "$workspace" =~ $uuid_re && ( "$role" == shell || "$role" == agent ) && "$image" == smaartex-browser-gateway:1.0.0 && "$name" == "/smaartex-browser-relay-${workspace}-${role}" ]] || continue
-  docker rm -f "$id" >/dev/null
-done < <(docker ps -aq --filter label=smaartex.browser=relay)
+# Reconciliation can change this set during drain. Remove only entries whose
+# identity and bind mount were verified after the controller stopped.
+inspect_relays
+for id in "${relay_ids[@]}"; do docker rm -f "$id" >/dev/null; done
 
 if docker network inspect smaartex-browser-jobs >/dev/null 2>&1; then
   if docker inspect smaartex-egress >/dev/null 2>&1; then docker network disconnect -f smaartex-browser-jobs smaartex-egress >/dev/null 2>&1 || true; fi
@@ -83,8 +90,8 @@ if docker network inspect smaartex-browser-control >/dev/null 2>&1; then
   if jq -e '.[0].Labels["com.docker.compose.network"]=="browser-control" and (.[0].Containers|length)==0' <<<"$control" >/dev/null; then docker network rm smaartex-browser-control >/dev/null;fi
 fi
 rm -f /etc/smaartex/browser-gateway-enabled
-rm -rf "$ROOT/manager/browser-relays"
+# Remove only configurations whose mounted identity was checked above.
+for config in "${relay_configs[@]}"; do rm -f -- "$config"; done
 after=$(snapshot_workspaces)
 if [[ "$before" != "$after" ]]; then echo 'Workspace container IDs or StartedAt changed during targeted rollback; inspect concurrent activity.' >&2; exit 1; fi
-maintenance_created=0
 echo 'PASS: only the browser controller, gateway relays, browser job network, and browser firewall readiness were rolled back; workspace container IDs and StartedAt values are unchanged.'

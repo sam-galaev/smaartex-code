@@ -10,20 +10,26 @@ snapshot_workspaces(){
   done | sort
 }
 before=$(snapshot_workspaces)
-maintenance_file="$ROOT/manager/browser-controller-maintenance"
+manager_state=/srv/smaartex-code/manager
+maintenance_file="$manager_state/browser-controller-maintenance"
 maintenance_created=0
 enabled_file=/etc/smaartex/browser-gateway-enabled
 enabled_created=0
 deployment_succeeded=0
+cutover_started=0
 cleanup(){
   if (( deployment_succeeded == 1 )); then return; fi
-  if (( enabled_created == 1 )); then
+  if (( enabled_created == 0 && maintenance_created == 1 && cutover_started == 0 )); then
+    rm -f -- "$maintenance_file"
+  elif (( enabled_created == 1 )); then
     if BROWSER_GATEWAY_SKIP_LOCK=1 "$ROOT/scripts/browser-gateway-rollback.sh"; then
       rm -f "$enabled_file"
       if (( maintenance_created == 1 )); then rm -f "$maintenance_file"; fi
     else
       echo 'Automatic browser-only rollback could not complete; the gateway enable and maintenance markers are preserved for safe recovery.' >&2
     fi
+  elif (( maintenance_created == 1 )); then
+    echo 'Browser cutover failed. The maintenance marker is retained pending recovery.' >&2
   fi
 }
 trap cleanup EXIT
@@ -38,20 +44,21 @@ fi
 
 if docker inspect smaartex-browser-controller >/dev/null 2>&1; then
   controller_identity=$(docker inspect --format '{{.Name}}|{{.Config.Image}}|{{index .Config.Labels "smaartex.browser"}}' smaartex-browser-controller)
-  [[ "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-gateway:1.0.0|controller' ]] || { echo 'Refusing controller replacement: existing container identity differs.' >&2; exit 1; }
+  [[ "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-gateway:1.0.0|controller' || "$controller_identity" == '/smaartex-browser-controller|smaartex-browser-controller:1.0.0|controller' ]] || { echo 'Refusing controller replacement: existing container identity differs.' >&2; exit 1; }
 fi
-mkdir -p "$ROOT/manager" /etc/smaartex
+mkdir -p "$manager_state" /etc/smaartex
 if [[ ! -e "$enabled_file" ]]; then touch "$enabled_file";enabled_created=1;fi
 if [[ ! -e "$maintenance_file" ]]; then touch "$maintenance_file";maintenance_created=1;fi
 if docker inspect smaartex-browser-controller >/dev/null 2>&1 && [[ "$(docker inspect smaartex-browser-controller --format '{{.State.Status}}')" == running ]]; then
   drained=0
   for attempt in $(seq 1 120); do
-    snapshot=$(docker exec smaartex-browser-controller node -e 'fetch("http://127.0.0.1:3003/healthz").then(r=>r.json()).then(x=>process.stdout.write(`${x.queue.active}/${x.queue.queued}/${x.queue.admissions}`)).catch(()=>process.stdout.write("unavailable"))' 2>/dev/null || printf unavailable)
-    if [[ "$snapshot" == '0/0/0' ]]; then drained=1;break;fi
+    snapshot=$(docker exec smaartex-browser-controller node -e 'fetch("http://127.0.0.1:3003/healthz").then(r=>r.json()).then(x=>process.stdout.write(`${x.maintenance}/${x.queue.active}/${x.queue.queued}/${x.queue.admissions}`)).catch(()=>process.stdout.write("unavailable"))' 2>/dev/null || printf unavailable)
+    if [[ "$snapshot" == 'true/0/0/0' ]]; then drained=1;break;fi
     sleep 1
   done
   (( drained == 1 )) || { echo 'Browser gateway did not drain active jobs and in-flight admissions; no restart was attempted.' >&2; exit 75; }
 fi
+cutover_started=1
 install -m 0644 infra/smaartex-browser-firewall.service /etc/systemd/system/smaartex-browser-firewall.service
 install -m 0644 infra/smaartex-browser-prune.service infra/smaartex-browser-prune.timer /etc/systemd/system/
 systemctl daemon-reload

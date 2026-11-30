@@ -27,6 +27,8 @@ export class CodexBridge {
   activeTurns=new Set<string>();
   activeChildren=new Set<string>();
   turnThreads=new Map<string,string>();
+  // Native turn/start can acknowledge an ID before app-server accepts turn/interrupt.
+  awaitingStart=new Map<string,{threadId:string;ready:Promise<boolean>;finish:(observed?:boolean)=>void}>();
   turnOutcomes=new Map<string,{threadId:string;status:'completed'|'interrupted'|'failed';error:any}>();
   childParents=new Map<string,string>();
   plans=new Map<string,SavedPlan>();
@@ -51,20 +53,24 @@ export class CodexBridge {
     this.onContextUsage=context.onUpdate|| (async()=>{});
   }
   async start(allowInstructions:boolean) {
+    if(this.closed)throw new Error('Codex process disconnected');
     const args=['codex','app-server','--strict-config','--listen','stdio://'];
     if(allowInstructions) args.push('-c','project_doc_max_bytes=32768');
     // Image configs stay authoritative for the pinned Codex version and all
     // other policy. Add only the fixed runtime proxy variables for commands.
     const bootstrap=managedCodexConfigBootstrap();
     const exec=await this.container.exec({Cmd:['sh','-ec','node -e "$1"; shift; exec "$@"','smaartex-runtime-config',bootstrap,...args],AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace',Env:['PATH=/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']});
+    if(this.closed)throw new Error('Codex process disconnected');
     this.stream=await exec.start({hijack:true,stdin:true});
+    if(this.closed){this.stream.destroy();throw new Error('Codex process disconnected');}
     const out=new PassThrough(), err=new PassThrough();
+    out.setEncoding('utf8');
     this.docker.modem.demuxStream(this.stream,out,err);
     // stderr can include private input/config: discard; diagnostics are structured RPC only.
     err.resume();
     let buffer='';
     out.on('data',(chunk)=>{
-      buffer+=chunk.toString();
+      buffer+=chunk;
       if(buffer.length>16*1024*1024) {this.close();return;}
       let at;
       while((at=buffer.indexOf('\n'))>=0) {
@@ -74,14 +80,17 @@ export class CodexBridge {
     });
     this.stream.on('error',()=>this.close());
     this.stream.on('end',()=>this.close());
+    this.stream.on('close',()=>this.close());
     const clientInfo:ClientInfo={name:'smaartex-code',title:'Smaartex Code',version:'1.0.0'};
     const initialized:InitializeResponse=await this.call('initialize',{clientInfo,capabilities:{experimentalApi:true}});
     if(initialized.codexHome!=='/home/dev/.codex'||initialized.platformOs!=='linux')throw new Error('Privacy policy violation: unexpected Codex home or platform');
     this.stream.write(JSON.stringify({method:'initialized'})+'\n');
     await this.audit();
+    if(this.closed)throw new Error('Codex process disconnected');
     this.ready=true;
   }
   receive(message:any) {
+    if(this.closed)return;
     if(message.id!==undefined && !message.method) {
       const waiter=this.pending.get(message.id);
       if(waiter){clearTimeout(waiter.timer);this.pending.delete(message.id);message.error?waiter.reject(new Error(message.error.message||'Codex request failed')):waiter.resolve(message.result);}
@@ -102,6 +111,11 @@ export class CodexBridge {
       // Account login, dynamic tools, elicitation and approvals are never browser-delegated.
       this.stream.write(JSON.stringify({id:message.id,error:{code:-32601,message:'Server requests prohibited by runtime policy'}})+'\n');
       return;
+    }
+    if(message.method==='turn/started'||message.method==='turn/completed'){
+      const turnId=message.params?.turn?.id;
+      const receipt=this.awaitingStart.get(turnId);
+      if(receipt&&receipt.threadId===message.params?.threadId)receipt.finish();
     }
     if(message.method==='turn/started') {const id=message.params?.turn?.id||message.params?.threadId;this.activeTurns.add(id);if(message.params?.threadId)this.turnThreads.set(id,message.params.threadId);this.busy=true;if(message.params?.threadId)this.freshThreads.delete(message.params.threadId);}
     if(message.method==='turn/completed') {
@@ -160,6 +174,14 @@ export class CodexBridge {
   }
   async call(method:string,params:any):Promise<any> {
     if(this.closed) return Promise.reject(new Error('Codex process disconnected'));
+    if(method==='turn/interrupt'){
+      const receipt=this.awaitingStart.get(params.turnId);
+      if(receipt&&receipt.threadId===params.threadId){
+        const observed=await receipt.ready;
+        if(!observed)throw new Error('Codex turn start notification timeout');
+        if(this.closed)throw new Error('Codex process disconnected');
+      }
+    }
     if(method==='thread/resume') {
       let cursor: string|undefined;
       do {
@@ -175,7 +197,8 @@ export class CodexBridge {
     try{result=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('Codex RPC timeout'));},60000);
       this.pending.set(id,{resolve,reject,timer});
-      this.stream.write(JSON.stringify({id,method,params})+'\n');
+      try { this.stream.write(JSON.stringify({id,method,params})+'\n'); }
+      catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
     }).catch(async(error:any)=>{
       // A never-used native thread has no rollout. Recreate only a recorded
       // empty thread after a mode/container change, retaining its public ID in
@@ -188,7 +211,23 @@ export class CodexBridge {
     runtimeDiagnostics.emit(this.workspaceId,method,'codex_rpc','phase_finished',{durationMs:Date.now()-rpcStartedAt});
     }catch(error){runtimeDiagnostics.emit(this.workspaceId,method,'codex_rpc','phase_failed',{durationMs:Date.now()-rpcStartedAt,errorCategory:error instanceof Error?error.name:'Error'});throw error;}
     if(method==='thread/start'&&result.thread?.id)this.freshThreads.set(result.thread.id,result);
-    if(method==='turn/start')this.freshThreads.delete(params.threadId);
+    if(method==='turn/start'){
+      this.freshThreads.delete(params.threadId);
+      const turnId=result.turn?.id;
+      if(!this.closed&&turnId&&!this.activeTurns.has(turnId)&&!this.turnOutcomes.has(turnId)&&!this.awaitingStart.has(turnId)){
+        let release!:(observed:boolean)=>void;
+        const ready=new Promise<boolean>(resolve=>{release=resolve;});
+        const finish=(observed=true)=>{
+          clearTimeout(timer);
+          this.awaitingStart.delete(turnId);
+          release(observed);
+        };
+        // A lost start event must not hold the workspace RPC queue indefinitely.
+        const timer=setTimeout(()=>finish(false),60000);
+        timer.unref();
+        this.awaitingStart.set(turnId,{threadId:params.threadId,ready,finish});
+      }
+    }
     if(method==='thread/archive'){this.freshThreads.delete(params.threadId);await this.forgetContextUsage(params.threadId);}
     return result;
   }
@@ -270,6 +309,7 @@ export class CodexBridge {
   }
   close(code=1012,reason='Codex process restarted') {
     if(this.closed)return;this.closed=true;this.ready=false;this.busy=false;this.activeTurns.clear();this.activeChildren.clear();this.turnThreads.clear();this.turnOutcomes.clear();this.questions.clear();
+    for(const receipt of this.awaitingStart.values())receipt.finish();
     this.stream?.destroy();
     for(const waiter of this.pending.values()){clearTimeout(waiter.timer);waiter.reject(new Error('Codex process disconnected'));}this.pending.clear();
     for(const peer of this.peers)peer.close(code,reason);this.peers.clear();

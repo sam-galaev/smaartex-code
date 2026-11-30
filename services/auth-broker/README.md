@@ -1,47 +1,31 @@
-# Central ChatGPT authorization broker
+# Брокер ChatGPT
 
-This service uses **ChatGPT-plan SIWC OAuth**, not an OpenAI API key. Production inference is restricted to `https://api.openai.com/v1/models` and `/v1/responses`. It never uses the native ChatGPT backend route.
+Брокер хранит авторизацию ChatGPT владельца и подставляет её в исходящие запросы к `https://api.openai.com/v1`. Рабочие среды обращаются к внутреннему HTTP-сервису со служебным значением `LOCAL_BROKER_PLACEHOLDER`. Фактическая доступность запросов зависит от авторизации владельца и лимитов его плана.
 
-The official Codex 0.161.0 device login is retained as a compatibility experiment. Its fixed Codex client does not request the public SIWC direct-inference scope. A successful device login is therefore **not** treated as a connected production account. The service reports the incompatibility and offers the documented SIWC public-client PKCE registration. Internal-only `chatgptAuthTokens` RPC is deliberately unused.
+| Порт по умолчанию | Клиент | Назначение |
+| --- | --- | --- |
+| 8082 | Control plane со служебным bearer-ключом | Статус, подключение, отмена входа, обновление учётных данных, отключение и защищённый импорт |
+| 8083 | Agent через сеть своей рабочей среды | `GET /v1/models` и потоковый `POST /v1/responses` |
+| 1455 | Браузер владельца через SSH-туннель | Точный OAuth callback `http://127.0.0.1:1455/auth/callback` |
 
-The registered client ID, validated identity and rotating token pair live in an AES-256-GCM encrypted, atomically replaced record. Only the broker receives the vault key. Refresh operations are serialized in-process and through a filesystem lock; both token values are replaced together. Invalid grants require reconnection. Disconnect attempts official revocation before clearing local credentials and reports when remote revocation was not confirmed.
+## Подключение и хранение
 
-Admin listener `8082` requires a separate bearer service key. Agent listener `8083` exposes only inference. Callback listener `1455` must be published on **host loopback only**. No credential is returned by status, health or admin APIs; browser responses contain only the short-lived device code or PKCE authorization URL.
-
-For browser authorization, keep this additional SSH forward active:
+В разделе администрирования ChatGPT владелец запускает Sign in with ChatGPT. Для callback перед входом откройте на локальном компьютере туннель и держите его до завершения авторизации.
 
 ```sh
-ssh -N -L 8080:127.0.0.1:8080 -L 1455:127.0.0.1:1455 USER@VPS
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 unihost-vps
 ```
 
-In administration choose **Continue with ChatGPT**, authorize the app, and let the local browser redirect to `http://127.0.0.1:1455/auth/callback`. The redirect reaches the broker through SSH. The exact loopback URI is used in both authorization and token exchange.
+Каждая попытка получает свои `state`, `nonce` и PKCE S256. При обмене кода используются выданный client ID, зарегистрированный callback и ресурс Responses API. Брокер проверяет подпись JWT, issuer, audience, срок действия, идентичность и полномочия `chatgpt.tokens.use.direct` и `resource.invoke`. Нативный Device Code доступен для диагностики совместимости. Для прямого inference требуется grant с проверенными полномочиями SIWC.
 
-Protected credential import is supported through an owner-only regular `/data/import.json` file followed by authenticated `POST /import`. It must contain this VPS's `ext_agent_host_id`; JWT issuer, signatures, audience, issued client ID, identity and direct-plan scopes are validated before encryption. Import JSON is removed after successful import. Tokens must never be sent through browser APIs or CLI arguments.
+Запись `oauth-record` в `SECRET_DIR` (по умолчанию `/data`) шифруется AES-256-GCM. Refresh сериализован и использует файловую блокировку. Access- и refresh-токены заменяются одной атомарной записью. При `reconnect_required` владелец подключает ChatGPT из админки. При отключении брокер отзывает учётные данные у провайдера, удаляет локальную запись и сообщает, подтвердил ли провайдер отзыв. [Хранилище](vault.mjs) · [Обработчики](index.mjs)
 
-Configuration:
+Для административного импорта `POST /import` читает обычный файл `SECRET_DIR/import.json`, доступный только владельцу. Брокер сверяет ID этого хоста, валидирует токены и удаляет файл после успешного сохранения. Путь к ключу шифрования задаёт `VAULT_KEY_FILE`, к служебному ключу — `BROKER_KEY_FILE`. Значения поставляет Docker Compose. [Определение сервиса](../../infra/compose.yaml)
 
-- `SECRET_DIR=/data`
-- `BROKER_KEY_FILE=/run/secrets/broker_key`
-- `VAULT_KEY_FILE=/run/secrets/vault_key` (at least 32 random bytes)
-- `CODEX_BINARY=/app/vendor/codex`
-- `BROKER_ADMIN_PORT=8082`, `BROKER_INFERENCE_PORT=8083`, `BROKER_CALLBACK_PORT=1455`
+## Запросы и лимиты
 
-All HTTP redirects from OpenAI endpoints are rejected. Prompts and OAuth responses are never logged. The proxy validates every outgoing request, rejects unapproved hosted/remote/unknown tools including historical tool calls (documented web search is permitted), and reports only tool names plus pass/fail metadata. It requires `store:false`, `stream:true`, and the documented array input format.
+Для Responses требуется массив `input`, `store: false` и `stream: true`. Брокер проверяет модель, инструменты и передаваемую историю, отклоняет распознаваемые GitHub-токены и маркеры приватных ключей. Разрешены локальные инструменты соответствующей роли и поддержанный веб-поиск. Коды отказов и метаданные проверки доступны администратору. [Политика запросов](policy.mjs) · [Роли и преобразование событий](agent-compat.mjs)
 
-Validation: `node --test tests/broker.test.mjs`. These tests verify wire restrictions, encrypted storage, atomic pair rotation, lock exclusion and tamper rejection. They do **not** substitute for owner-approved OAuth, two real inference turns, or real token refresh.
+HTTP 429 и события ошибки внутри SSE могут установить `usage_limit` или `rate_limited` при действующей OAuth-сессии. До разрешённой повторной попытки запросы inference получают 429. Работа с файлами и Git остаётся доступной. При разрыве клиентского соединения брокер отменяет upstream-запрос. [Учёт лимитов](quota.mjs)
 
-Official references: [registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [sessions and refresh](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), [app-server provider](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server), [protocol restrictions](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [pinned source](https://github.com/openai/codex/tree/rust-v0.161.0).
-
-Recognizable GitHub credentials and PEM/OpenSSH private-key headers are rejected anywhere in the outgoing request, including tool output/history. Matches are never logged and the payload is not silently modified. This narrow check cannot identify arbitrary or encoded secrets consciously supplied by the owner. Agent Git credentials remain owner-scoped under SPEC §9.2; other identities and central ChatGPT credentials are outside its mounts.
-
-## Code Mode and local subagents
-
-The wire policy accepts explicit `functions`, `clock`, and `collaboration` namespaces and checks historical calls, including the separate `namespace` field. Unknown connector/tool namespaces remain rejected. Native web search is allowed on the documented Responses route; when Code Mode metadata omits it, the broker supplies `web_search`. Account/model restrictions are returned without switching authentication.
-
-Codex V2 persists `agent_message` items that SIWC currently rejects. The broker converts these to plain user-role text messages labelled with the local author and recipient, preserves plaintext message payloads, and drops internal passthrough metadata. Opaque legacy encrypted payloads fail explicitly; they are never silently discarded. OAuth credentials, private keys, and personal integrations are not introduced into agent containers. Regression tests cover these transformations and rejection of hosted connectors.
-
-Поддержка SIWC-субагентов использует обычные текстовые параметры `message`: broker удаляет аннотацию `encrypted:true` из схем collaboration tools. Это не меняет HTTPS/OAuth. Внутренние `agent_message` переводятся в текст без потери payload; старые сообщения с `encrypted_content` отклоняются с предложением новой сессии, а не превращаются в пустые задачи.
-
-The reserved `collaboration.*` model schemas cannot be modified in place. The SIWC adapter exposes plaintext developer functions under `workspace_agents`, translates historical calls on outbound requests, and maps SSE function-call namespaces back to `collaboration` for the official app-server. It handles split UTF-8, CRLF framing, multiline data and final response objects. User text and argument strings are not rewritten. No replacement agent loop is introduced.
-
-Нативный runtime сохраняет plaintext-параметры адаптированных tools внутри оболочки `encrypted_content`; адаптер извлекает такой текст целиком. Настоящие старые opaque-значения с префиксом `gAAAA` не расшифровываются и отклоняются явно. Live-проверка проверяет именно собственный ответ дочернего агента, а не пересказ/вычисление родителя.
+Из корня репозитория синтетические проверки запускаются командой `node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs`.

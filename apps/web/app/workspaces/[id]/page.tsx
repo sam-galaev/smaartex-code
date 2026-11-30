@@ -1,5 +1,5 @@
 "use client";
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
@@ -23,7 +23,8 @@ import {
   Check,
   ShieldCheck,
 } from "lucide-react";
-import { api, post, errorText, Workspace } from "@/lib/api";
+import { api, post, errorText, passiveReadHeaders, Workspace } from "@/lib/api";
+import { useVisibleRefresh } from "@/lib/use-visible-refresh";
 import { RequireSession } from "@/lib/session";
 import { BrandMark, Status, Modal, Busy, ErrorBanner } from "@/components/ui";
 import FileTree from "@/components/file-tree";
@@ -33,7 +34,13 @@ import PreviewPanel from "@/components/preview-panel";
 const CodeEditor = dynamic(() => import("@/components/code-editor"), {
   ssr: false,
 });
-type OpenFile = { path: string; content: string; saved: string };
+type OpenFile = { path: string; content: string; saved: string; revision: number; instance: symbol };
+const mobileQuery = "(max-width: 900px)";
+function subscribeViewport(change: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener("change", change);
+  return () => media.removeEventListener("change", change);
+}
 function WorkspaceView({ id }: { id: string }) {
   const base = `/api/workspaces/${id}`;
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -43,8 +50,26 @@ function WorkspaceView({ id }: { id: string }) {
   const [files, setFiles] = useState<OpenFile[]>([]);
   const [selected, setSelected] = useState("");
   const filesRef = useRef(files);
-  const selectedRef = useRef(selected);
-  const [fileBusy, setFileBusy] = useState(false);
+  const wantedFile = useRef("");
+  const opening = useRef(new Set<string>());
+  const saving = useRef(new Map<string, OpenFile>());
+  const fileScope = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const scope = new AbortController();
+    fileScope.current = scope;
+    return () => { scope.abort(); fileScope.current = null; };
+  }, [base]);
+  const refreshGeneration = useRef(0);
+  const [pendingFiles, setPendingFiles] = useState(0);
+  const fileBusy = pendingFiles > 0;
+  const updateFiles = useCallback((update: (current: OpenFile[]) => OpenFile[]) => {
+    filesRef.current = update(filesRef.current);
+    setFiles(filesRef.current);
+  }, []);
+  function selectFile(path: string) {
+    wantedFile.current = path;
+    setSelected(path);
+  }
   const [treeKey, setTreeKey] = useState(0);
   const [settings, setSettings] = useState(false);
   const [name, setName] = useState("");
@@ -58,6 +83,8 @@ function WorkspaceView({ id }: { id: string }) {
   const [projectName, setProjectName] = useState("");
   const [tab, setTab] = useState<"changes" | "preview" | "files" | "steps">("changes");
   const [mobilePane, setMobilePane] = useState<"projects" | "chat" | "tools">("chat");
+  const mobile = useSyncExternalStore(subscribeViewport, () => window.matchMedia(mobileQuery).matches, () => true);
+  const inspectorVisible = !mobile || mobilePane === "tools";
   const [expandedEditor, setExpandedEditor] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -92,40 +119,38 @@ function WorkspaceView({ id }: { id: string }) {
     catch (e) { setError(errorText(e)); setBusy(false); }
   }
 
-  const refresh = useCallback(async () => {
+  const readStatus = useCallback(async (signal: AbortSignal) => {
     try {
-      const d = await api(base);
+      const d = await api(base, { signal });
+      if (signal.aborted) return;
       setWorkspace(d.workspace);
       setRuntime(d.runtime ?? null);
     } catch (e) {
-      setError(errorText(e));
+      if (!signal.aborted) setError(errorText(e));
     }
   }, [base]);
   const changed = useCallback(() => {
+    const signal = fileScope.current?.signal;
+    if (!signal) return;
     setTreeKey((n) => n + 1);
+    const generation = ++refreshGeneration.current;
     for (const f of filesRef.current) {
-      void api(`${base}/files?type=read&path=${encodeURIComponent(f.path)}`)
+      if (f.content !== f.saved || saving.current.has(f.path)) continue;
+      void api(`${base}/files?type=read&path=${encodeURIComponent(f.path)}`, { signal, headers: passiveReadHeaders })
         .then((d) => {
-          setFiles((old) =>
+          if (signal.aborted || generation !== refreshGeneration.current || saving.current.has(f.path)) return;
+          updateFiles((old) =>
             old.map((current) =>
-              current.path === f.path && current.content === current.saved
-                ? { ...current, content: d.content, saved: d.content }
+              current === f && current.saved !== d.content
+                ? { ...current, content: d.content, saved: d.content, revision: current.revision + 1 }
                 : current,
             ),
           );
         })
         .catch(() => {});
     }
-  }, [base]);
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => clearInterval(timer);
-  }, [refresh]);
-  useEffect(() => {
-    filesRef.current = files;
-    selectedRef.current = selected;
-  }, [files, selected]);
+  }, [base, updateFiles]);
+  const refresh = useVisibleRefresh(readStatus, 5000);
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
       if (filesRef.current.some((f) => f.content !== f.saved)) {
@@ -150,73 +175,74 @@ function WorkspaceView({ id }: { id: string }) {
   }
   async function open(path: string) {
     setTab("files"); setMobilePane("tools");
-    if (files.some((f) => f.path === path)) {
-      setSelected(path);
-      return;
-    }
-    setFileBusy(true);
+    const signal = fileScope.current?.signal;
+    if (!signal) return;
+    wantedFile.current = path;
+    if (filesRef.current.some(f => f.path === path)) { selectFile(path); return; }
+    if (opening.current.has(path)) return;
+    opening.current.add(path);
+    setPendingFiles(n => n + 1);
     try {
-      const d = await api(
-        `${base}/files?type=read&path=${encodeURIComponent(path)}`,
-      );
-      setFiles((old) => [
-        ...old,
-        { path, content: d.content, saved: d.content },
-      ]);
-      setSelected(path);
+      const d = await api(`${base}/files?type=read&path=${encodeURIComponent(path)}`, { signal });
+      if (signal.aborted) return;
+      updateFiles(old => [...old, { path, content: d.content, saved: d.content, revision: 0, instance: Symbol() }]);
+      if (wantedFile.current === path) setSelected(path);
       void refresh();
     } catch (e) {
-      setError(errorText(e));
+      if (!signal.aborted) setError(errorText(e));
     } finally {
-      setFileBusy(false);
+      opening.current.delete(path);
+      setPendingFiles(n => n - 1);
     }
   }
   async function reloadFile() {
-    const file = filesRef.current.find((f) => f.path === selectedRef.current);
-    if (!file) return;
-    if (
-      file.content !== file.saved &&
-      !confirm(
-        "Перезагрузить файл с сервера и отменить несохранённые изменения?",
-      )
-    )
-      return;
+    const file = filesRef.current.find(f => f.path === selected);
+    const signal = fileScope.current?.signal;
+    if (!signal || !file || saving.current.has(file.path)) return;
+    if (file.content !== file.saved && !confirm("Перезагрузить файл с сервера и отменить несохранённые изменения?")) return;
     try {
-      const d = await api(
-        `${base}/files?type=read&path=${encodeURIComponent(file.path)}`,
-      );
-      setFiles((old) =>
-        old.map((f) =>
-          f.path === file.path
-            ? { ...f, content: d.content, saved: d.content }
-            : f,
-        ),
-      );
+      const d = await api(`${base}/files?type=read&path=${encodeURIComponent(file.path)}`, { signal });
+      if (signal.aborted || saving.current.has(file.path)) return;
+      updateFiles(old => old.map(current => current === file
+        ? { ...current, content: d.content, saved: d.content, revision: current.revision + 1 }
+        : current));
     } catch (e) {
-      setError(errorText(e));
+      if (!signal.aborted) setError(errorText(e));
     }
   }
   async function save() {
-    const file = filesRef.current.find((f) => f.path === selectedRef.current);
+    const file = filesRef.current.find(f => f.path === selected);
     if (!file) return;
-    setFileBusy(true);
+    if (saving.current.has(file.path)) {
+      saving.current.set(file.path, file);
+      return;
+    }
+    if (file.content === file.saved) return;
+    saving.current.set(file.path, file);
+    setPendingFiles(n => n + 1);
     try {
-      await api(`${base}/files?path=${encodeURIComponent(file.path)}`, {
-        method: "PUT",
-        body: JSON.stringify({ content: file.content }),
-      });
-      setFiles((old) =>
-        old.map((f) =>
-          f.path === file.path ? { ...f, saved: file.content } : f,
-        ),
-      );
+      for (;;) {
+        const snapshot = saving.current.get(file.path)!;
+        try {
+          await api(`${base}/files?path=${encodeURIComponent(file.path)}`, {
+            method: "PUT",
+            body: JSON.stringify({ content: snapshot.content }),
+          });
+          updateFiles(old => old.map(f => f.instance === snapshot.instance ? { ...f, saved: snapshot.content } : f));
+        } catch (e) {
+          setError(errorText(e));
+          if (saving.current.get(file.path) === snapshot) return;
+          continue;
+        }
+        const latest = saving.current.get(file.path)!;
+        if (latest.instance === snapshot.instance && latest.content === snapshot.content) break;
+      }
       setNotice("Файл сохранён");
       setTimeout(() => setNotice(""), 2500);
-      changed();
-    } catch (e) {
-      setError(errorText(e));
     } finally {
-      setFileBusy(false);
+      saving.current.delete(file.path);
+      setPendingFiles(n => n - 1);
+      changed();
     }
   }
   function close(path: string) {
@@ -228,8 +254,8 @@ function WorkspaceView({ id }: { id: string }) {
     )
       return;
     const rest = files.filter((f) => f.path !== path);
-    setFiles(rest);
-    if (selected === path) setSelected(rest.at(-1)?.path || "");
+    updateFiles(() => rest);
+    if (selected === path) selectFile(rest.at(-1)?.path || "");
   }
   function drag(kind: "left" | "right", e: React.PointerEvent) {
     e.preventDefault();
@@ -280,6 +306,19 @@ function WorkspaceView({ id }: { id: string }) {
   }
   const current = files.find((f) => f.path === selected);
   const running = workspace?.status === "running";
+  useEffect(() => {
+    if (!running) return;
+    let nextActivity = 0;
+    const recordInput = (event: Event) => {
+      const now = performance.now();
+      if (document.hidden || !event.isTrusted || now < nextActivity) return;
+      nextActivity = now + 30_000;
+      void post(`${base}/activity`).catch(() => {});
+    };
+    const events = ["pointerdown", "keydown", "input", "wheel"];
+    for (const event of events) document.addEventListener(event, recordInput, { capture: true, passive: true });
+    return () => { for (const event of events) document.removeEventListener(event, recordInput, true); };
+  }, [base, running]);
   const packageJob = runtime?.packages?.job;
   const packageState = packageJob?.state;
   return (
@@ -324,10 +363,10 @@ function WorkspaceView({ id }: { id: string }) {
               {([{ key: "changes", label: "Изменения", icon: GitBranch }, { key: "preview", label: "Превью", icon: Globe }, { key: "files", label: "Файлы", icon: FileCode2 }, { key: "steps", label: "Шаги", icon: ListChecks }] as const).map(({ key, label, icon: Icon }) => <button key={key} role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`} className={tab === key ? "active" : ""} onClick={() => setTab(key)}><Icon size={14} /><span>{label}</span></button>)}
               {tab === "files" && <button className="icon-button" title={expandedEditor ? "Свернуть редактор" : "Развернуть редактор"} aria-label={expandedEditor ? "Свернуть редактор" : "Развернуть редактор"} onClick={() => setExpandedEditor((v) => !v)}>{expandedEditor ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>}
             </div>
-            <div id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" className="workbench-tab-content" hidden={tab !== "changes"}><ChangesPanel id={id} running={!!running} agentBusy={agentBusy} refreshKey={treeKey} threadId={threadId} onChanged={changed} onReview={review} onOpenFile={(path) => void open(path)} /></div>
-            <div id="panel-preview" role="tabpanel" aria-labelledby="tab-preview" className="workbench-tab-content" hidden={tab !== "preview"}><PreviewPanel id={id} running={!!running} /></div>
+            <div id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" className="workbench-tab-content" hidden={tab !== "changes"}><ChangesPanel active={inspectorVisible && tab === "changes"} id={id} running={!!running} agentBusy={agentBusy} refreshKey={treeKey} threadId={threadId} onChanged={changed} onReview={review} onOpenFile={(path) => void open(path)} /></div>
+            <div id="panel-preview" role="tabpanel" aria-labelledby="tab-preview" className="workbench-tab-content" hidden={tab !== "preview"}><PreviewPanel active={inspectorVisible && tab === "preview"} id={id} running={!!running} /></div>
             <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" className="workbench-tab-content workbench-files" hidden={tab !== "files"}>
-              <div className="workbench-file-tree"><FileTree id={id} selected={selected} onOpen={(path) => void open(path)} onChange={changed} refreshKey={treeKey} /></div>
+              <div className="workbench-file-tree"><FileTree id={id} running={running} selected={selected} onOpen={(path) => void open(path)} onChange={changed} refreshKey={treeKey} /></div>
               <section className="editor-pane">
             <div className="editor-tabs">
               {files.map((f) => (
@@ -335,7 +374,7 @@ function WorkspaceView({ id }: { id: string }) {
                   key={f.path}
                   className={`editor-tab ${selected === f.path ? "active" : ""}`}
                 >
-                  <button onClick={() => setSelected(f.path)}>
+                  <button onClick={() => selectFile(f.path)}>
                     <FileCode2 size={14} />
                     <span>{f.path.split("/").at(-1)}</span>
                     {f.content !== f.saved && <i className="dirty-dot" />}
@@ -369,6 +408,7 @@ function WorkspaceView({ id }: { id: string }) {
                     <button
                       className="icon-button"
                       title="Перезагрузить файл"
+                      disabled={saving.current.has(current.path)}
                       onClick={() => void reloadFile()}
                     >
                       <RefreshCw size={12} />
@@ -380,12 +420,11 @@ function WorkspaceView({ id }: { id: string }) {
                     key={id + current.path}
                     path={id + "/" + current.path}
                     value={current.content}
-                    revision={current.saved}
+                    revision={current.revision}
                     onChange={(content) => {
-                      filesRef.current = filesRef.current.map((f) =>
-                        f.path === current.path ? { ...f, content } : f,
-                      );
-                      setFiles(filesRef.current);
+                      updateFiles(old => old.map(f =>
+                        f.instance === current.instance && f.content !== content ? { ...f, content } : f,
+                      ));
                     }}
                     onSave={() => void save()}
                   />

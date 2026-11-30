@@ -8,6 +8,9 @@ import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {pathToFileURL} from 'node:url';
 import {BROWSER_JOB_LIMITS,BrowserGatewayError,deriveWorkspaceRoleToken,validateWorkspaceEndpoint} from './protocol.mjs';
+import {readClientInstallation} from './client-installation.mjs';
+import {waitForWorker} from './worker-lifecycle.mjs';
+import {startMaintenance} from './maintenance.mjs';
 import {BrowserJobQueue} from './job-queue.mjs';
 import {cleanupAllJobSpools,createBrowserArtifactStore,createBrowserJobStateStore,openAbsoluteDirectoryNoFollow,writeJobSpool,readWorkerArtifact} from './storage.mjs';
 
@@ -43,7 +46,7 @@ const artifacts=await createBrowserArtifactStore(artifactRoot);
 const jobState=await createBrowserJobStateStore(jobStateRoot);
 const recoveredJobs=await jobState.load();
 for(const record of recoveredJobs)if(['queued','running'].includes(record.status)){record.status='failed';record.errorCode='BrowserServiceRestarted';record.updatedAt=new Date().toISOString();await jobState.save(record);}
-const clientInstallations=new Set();
+const clientInstallations=new Map();
 const dockerInspect=async name=>{try{return await docker.getContainer(name).inspect();}catch(error){if(error.statusCode===404)return null;throw error;}};
 const roleNet=(id,role)=>`smaartex-ws-${id}-${role}`;
 const safeCode=value=>typeof value==='string'&&/^[A-Za-z0-9_]{1,64}$/.test(value)?value:'BrowserServiceUnavailable';
@@ -106,19 +109,7 @@ async function atomicRootConfig(directory,name,value){
 async function installClientInContainer(endpoint,token){
   const container=docker.getContainer(endpoint.containerId);
   const exec=await container.exec({Cmd:['node','--input-type=module','-e',homeInstaller],AttachStdin:true,AttachStdout:true,AttachStderr:true,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
-  const stream=await exec.start({hijack:true,stdin:true});
-  const stdout=new PassThrough(),stderr=new PassThrough();let output='',failure='';
-  const done=new Promise(resolve=>stdout.once('end',resolve));docker.modem.demuxStream(stream,stdout,stderr);
-  stdout.on('data',chunk=>{if(output.length<4096)output+=chunk.toString('utf8').slice(0,4096-output.length);});
-  stderr.on('data',chunk=>{if(failure.length<1024)failure+=chunk.toString('utf8').slice(0,1024-failure.length);});
-  const timeout=setTimeout(()=>stream.destroy(),15_000);timeout.unref?.();
-  try{
-    stream.end(JSON.stringify({workspaceId:endpoint.workspaceId,role:endpoint.role,token,clientSource:publicClient}));
-    await new Promise((resolve,reject)=>{const poll=async()=>{try{const state=await exec.inspect();if(state.Running)return setTimeout(poll,50);if(state.ExitCode!==0)return reject(new Error('ManagedBrowserClientInstallFailed'));resolve();}catch{reject(new Error('ManagedBrowserClientInstallFailed'));}};void poll();});
-    await Promise.race([done,new Promise(resolve=>setTimeout(resolve,1000))]);
-    const result=JSON.parse(output.trim());if(result.ok!==true||typeof result.clientPath!=='string')throw new Error('ManagedBrowserClientInstallFailed');
-    return result.clientPath;
-  }finally{clearTimeout(timeout);}
+  return readClientInstallation(docker,exec,JSON.stringify({workspaceId:endpoint.workspaceId,role:endpoint.role,token,clientSource:publicClient}));
 }
 
 async function ensureRelay(endpoint){
@@ -145,9 +136,9 @@ async function ensureRelay(endpoint){
       &&current.Config?.Labels?.['smaartex.browser.config']===configTag
       &&current.NetworkSettings?.Networks?.[networkName]?.IPAddress===gatewayIp;
     if(healthy){
-      if(!clientInstallations.has(`${workspaceId}:${role}`)){
+      if(clientInstallations.get(`${workspaceId}:${role}`)!==endpoint.containerId){
         await installClientInContainer(endpoint,config.clientToken);
-        clientInstallations.add(`${workspaceId}:${role}`);
+        clientInstallations.set(`${workspaceId}:${role}`,endpoint.containerId);
       }
       return {clientPath:`/home/dev/.smaartex-tools/browser/${workspaceId}/${role}/browser-client.mjs`};
     }
@@ -158,7 +149,7 @@ async function ensureRelay(endpoint){
   try{await atomicRootConfig(configDir,path.basename(configPath),config);}finally{await configDir.close();}
   phase='home_client_install';
   await installClientInContainer(endpoint,config.clientToken);
-  clientInstallations.add(`${workspaceId}:${role}`);
+  clientInstallations.set(`${workspaceId}:${role}`,endpoint.containerId);
   phase='relay_create';
   const relay=await docker.createContainer({name:id,Image:gatewayImage,User:'1001:1001',WorkingDir:'/app',Entrypoint:['node'],Cmd:['services/browser-gateway/relay.mjs'],Env:['NODE_ENV=production',`BROWSER_RELAY_CONFIG=/run/browser-relay/config.json`],Labels:{'smaartex.browser':'relay','smaartex.workspace':workspaceId,'smaartex.role':role,'smaartex.browser.config':createHmac('sha256',masterKey).update(JSON.stringify(config)).digest('hex')},HostConfig:{Binds:[`${configPath}:/run/browser-relay/config.json:ro`],ReadonlyRootfs:true,CapDrop:['ALL'],SecurityOpt:['no-new-privileges:true'],Memory:64*1024*1024,MemorySwap:64*1024*1024,NanoCpus:250_000_000,PidsLimit:32,Tmpfs:{'/tmp':'rw,nosuid,nodev,size=8m,mode=1777'},RestartPolicy:{Name:'unless-stopped'}},NetworkingConfig:{EndpointsConfig:{[networkName]:{Aliases:['smaartex-browser'],IPAMConfig:{IPv4Address:gatewayIp}},[controlNetworkName]:{Aliases:['browser-controller']}}}});
   phase='relay_start';
@@ -172,16 +163,19 @@ async function ensureRelay(endpoint){
 
 async function runWorker({workspaceId,jobId,request,signal}){
   const name=`smaartex-browser-job-${jobId}`;
-  let container,spool,phase='spool_create',logTail;
+  let container,spool,outputStream,outputTimer,phase='spool_create',logTail;
   try{
+    signal?.throwIfAborted();
     spool=await writeJobSpool({spoolRoot,workspaceId,jobId});
     await spool.writeRequest(request);
+    signal?.throwIfAborted();
     phase='container_create';
     container=await docker.createContainer({name,Image:workerImage,User:'1000:1000',WorkingDir:'/workspace',Entrypoint:['node'],Cmd:['/usr/local/bin/smaartex-browser-worker'],Env:['HOME=/home/dev','PLAYWRIGHT_MODULE=/opt/smaartex-browser/node_modules/playwright/index.mjs','PLAYWRIGHT_BROWSERS_PATH=/opt/smaartex-browser/browsers','HTTP_PROXY=http://smaartex-egress:3128','HTTPS_PROXY=http://smaartex-egress:3128','http_proxy=http://smaartex-egress:3128','https_proxy=http://smaartex-egress:3128','NODE_USE_ENV_PROXY=1','NO_PROXY=localhost,127.0.0.1','no_proxy=localhost,127.0.0.1','BROWSER_JOB_REQUEST_FILE=/run/smaartex-browser-request.json',...(process.env.BROWSER_E2E_DIAGNOSTICS==='1'?['BROWSER_E2E_DIAGNOSTICS=1']:[])],AttachStdout:true,AttachStderr:true,Labels:{'smaartex.browser':'worker','smaartex.browser.workspace':workspaceId,'smaartex.browser.job':jobId},HostConfig:{Binds:[`${spool.path}:/job:rw`,`${spool.requestPath}:/run/smaartex-browser-request.json:ro`],NetworkMode:jobNetworkName,ReadonlyRootfs:true,CapDrop:['ALL'],SecurityOpt:['no-new-privileges:true',`seccomp=${JSON.stringify(seccomp)}`],Memory:1024*1024*1024,MemorySwap:1024*1024*1024,NanoCpus:1_000_000_000,PidsLimit:128,ShmSize:512*1024*1024,Tmpfs:{'/tmp':'rw,nosuid,nodev,size=128m,mode=1777'},AutoRemove:false,RestartPolicy:{Name:'no'},LogConfig:process.env.BROWSER_E2E_DIAGNOSTICS==='1'?{Type:'json-file',Config:{'max-size':'1m','max-file':'1'}}:{Type:'none'}}});
     phase='container_attach';
     // Worker input is a job-specific read-only file; stdout has no stdin
     // attachment and can drain independently until its actual EOF.
-    const outputStream=await container.attach({stream:true,stdin:false,stdout:true,stderr:true});
+    signal?.throwIfAborted();
+    outputStream=await container.attach({stream:true,stdin:false,stdout:true,stderr:true});
     let output='',errors='',outputEnded=false,outputStreamError;const stdout=new PassThrough(),stderr=new PassThrough();
     outputStream.once('end',()=>{stdout.end();stderr.end();});
     outputStream.once('close',()=>{stdout.end();stderr.end();});
@@ -189,13 +183,11 @@ async function runWorker({workspaceId,jobId,request,signal}){
     const outputDone=new Promise(resolve=>stdout.once('end',()=>{outputEnded=true;resolve();}));docker.modem.demuxStream(outputStream,stdout,stderr);
     stdout.on('data',chunk=>{if(output.length<8192)output+=chunk.toString('utf8').slice(0,8192-output.length);});
     stderr.on('data',chunk=>{if(errors.length<1024)errors+=chunk.toString('utf8').slice(0,1024-errors.length);});
-    const abort=()=>void container.kill({signal:'SIGKILL'}).catch(()=>{});signal?.addEventListener('abort',abort,{once:true});
-    phase='container_start';
-    await container.start();
-    const timer=setTimeout(()=>void container.kill({signal:'SIGKILL'}).catch(()=>{}),BROWSER_JOB_LIMITS.workerTimeoutMs);timer.unref?.();
-    let result;
-    phase='container_wait';
-    try{result=await container.wait();await Promise.race([outputDone,new Promise(resolve=>setTimeout(resolve,5000))]);if(outputStreamError)throw new BrowserGatewayError('BrowserWorkerOutputFailed',502);if(!outputEnded)throw new BrowserGatewayError('BrowserWorkerOutputTimeout',502);}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+    phase='container_start_wait';
+    const result = await waitForWorker(container, signal, BROWSER_JOB_LIMITS.workerTimeoutMs);
+    await Promise.race([outputDone, new Promise(resolve => { outputTimer=setTimeout(resolve,5000); })]);
+    if(outputStreamError)throw new BrowserGatewayError('BrowserWorkerOutputFailed',502);
+    if(!outputEnded)throw new BrowserGatewayError('BrowserWorkerOutputTimeout',502);
     if(process.env.BROWSER_E2E_DIAGNOSTICS==='1'&&!output.trim())logTail=decodeDockerLogFrames(await container.logs({stdout:true,stderr:true,follow:false}));
     if(result.StatusCode!==0){
       if(process.env.BROWSER_E2E_DIAGNOSTICS==='1')process.stderr.write(JSON.stringify({service:'browser-controller',event:'worker.failed',exit_status:result.StatusCode,stderr:errors.replace(/https?:\/\/\S+/gi,'[URL]').replace(/\b(authorization|cookie|token)\s*[:=]\s*\S+/gi,'$1=[REDACTED]').slice(0,180),worker_stdout:logTail?.stdout,worker_stderr:logTail?.stderr})+'\n');
@@ -210,6 +202,8 @@ async function runWorker({workspaceId,jobId,request,signal}){
     if(process.env.BROWSER_E2E_DIAGNOSTICS==='1')process.stderr.write(JSON.stringify({service:'browser-controller',event:'worker.setup_failed',phase,code:safeCode(error?.code||error?.message),error_name:safeCode(error?.name),http_status:Number.isInteger(error?.statusCode)?error.statusCode:undefined,message:String(error?.message||'').replace(/https?:\/\/\S+/gi,'[URL]').replace(/\b(authorization|cookie|token)\s*[:=]\s*\S+/gi,'$1=[REDACTED]').slice(0,180),worker_stdout:logTail?.stdout,worker_stderr:logTail?.stderr})+'\n');
     throw error;
   }finally{
+    clearTimeout(outputTimer);
+    outputStream?.destroy();
     if(container)await container.remove({force:true}).catch(()=>{});
     await spool?.close();
   }
@@ -258,7 +252,6 @@ app.get('/v1/jobs/:id/artifact',async(request,reply)=>{
 });
 app.setNotFoundHandler((_request,reply)=>reply.code(404).send({error:'NotFound'}));
 
-let reconciliation=Promise.resolve();
 async function reconcile(){
   const records=JSON.parse(await readFile(path.join(root,'manager','registry.json'),'utf8'));
   const active=new Set();
@@ -271,6 +264,7 @@ async function reconcile(){
       catch(error){const event={service:'browser-controller',event:'relay.reconcile_failed',workspace:record.id,role,code:safeCode(error?.relayCode||error?.code||error?.message),phase:safeCode(error?.relayPhase),error_name:safeCode(error?.relayName),http_status:Number.isInteger(error?.relayStatus)?error.relayStatus:undefined};if(process.env.BROWSER_E2E_DIAGNOSTICS==='1')event.debug_message=error?.relayMessage||'';process.stderr.write(JSON.stringify(event)+'\n');}
     }
   }
+  for(const key of clientInstallations.keys())if(!active.has(key))clientInstallations.delete(key);
   await sweepStaleRelays(active);
 }
 async function ensureBrowserJobNetwork(){
@@ -319,7 +313,7 @@ async function sweepStaleRelays(active){
   }
 }
 async function start(){
-  let listening=false,timer;
+  let listening=false,stopMaintenance;
   try{
     if(!await browserEnabled()){await queue.close();await artifacts.close();await jobState.close();return;}
     await sweepOrphanWorkers();
@@ -331,11 +325,10 @@ async function start(){
     listening=true;
     await reconcile();
     serviceReady=true;
-    const tick=()=>{reconciliation=reconciliation.then(reconcile).catch(()=>{});void artifacts.pruneExpired().catch(()=>{});void jobState.pruneExpired().catch(()=>{});};
-    timer=setInterval(tick,30_000);timer.unref?.();
-    const shutdown=async()=>{serviceReady=false;clearInterval(timer);await app.close();await queue.close();await artifacts.close();await jobState.close();};
+    stopMaintenance = startMaintenance([reconcile, () => artifacts.pruneExpired(), () => jobState.pruneExpired()], 30_000);
+    const shutdown=async()=>{serviceReady=false;await Promise.all([stopMaintenance(),app.close()]);await queue.close();await artifacts.close();await jobState.close();};
     process.once('SIGTERM',()=>void shutdown());process.once('SIGINT',()=>void shutdown());
-  }catch(error){serviceReady=false;clearInterval(timer);if(listening)await app.close().catch(()=>{});await queue.close();await artifacts.close();await jobState.close();throw error;}
+  }catch(error){serviceReady=false;await stopMaintenance?.();if(listening)await app.close().catch(()=>{});await queue.close();await artifacts.close();await jobState.close();throw error;}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await start();
 

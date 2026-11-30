@@ -25,7 +25,23 @@ export class BrowserJobQueue{
     if(this.#pending.filter(job=>job.workspaceId===workspaceId).length>=this.#maxQueuedPerWorkspace)throw new BrowserGatewayError('WorkspaceQueueFull',429);
     if(this.#pending.length>=this.#maxQueue)throw new BrowserGatewayError('BrowserQueueFull',429);
     const now=this.#now(),job={id:randomUUID(),workspaceId,role,status:'queued',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),expiresAt:now+BROWSER_JOB_LIMITS.artifactTtlMs,request:normalized,sourceHostname:normalized.hostname,summary:null,errorCode:null,artifactAvailable:false};
-    this.#jobs.set(job.id,job);this.#pending.push(job);await this.#persist(this.#public(job));this.#schedule();return this.#public(job);
+    // Reserve the FIFO slot synchronously. Other admissions may finish their
+    // writes first, but the worker can only consume a durably admitted head.
+    this.#pending.push(job);
+    job.admission = Promise.resolve().then(() => this.#persist(this.#public(job)));
+    try {
+      await job.admission;
+    } catch (error) {
+      const index = this.#pending.indexOf(job);
+      if (index >= 0) this.#pending.splice(index, 1);
+      throw error;
+    } finally {
+      delete job.admission;
+      this.#schedule();
+    }
+    if (this.#closed) throw new BrowserGatewayError('BrowserServiceUnavailable', 503);
+    this.#jobs.set(job.id, job);
+    return this.#public(job);
   }
   #public(job){return {id:job.id,workspaceId:job.workspaceId,role:job.role,status:job.status,createdAt:job.createdAt,updatedAt:job.updatedAt,expiresAt:new Date(job.expiresAt).toISOString(),sourceHostname:job.sourceHostname,summary:job.summary,errorCode:job.errorCode,artifactAvailable:job.artifactAvailable};}
   #prune(){for(const [id,job] of this.#jobs)if(job.expiresAt<=this.#now())this.#jobs.delete(id);}
@@ -33,23 +49,27 @@ export class BrowserJobQueue{
   async #set(job,patch){Object.assign(job,patch,{updatedAt:new Date(this.#now()).toISOString()});await this.#persist(this.#public(job));}
   async #drain(){
     try{
-      while(!this.#closed&&this.#active<this.#maxConcurrency&&this.#pending.length){
+      while(!this.#closed&&this.#active<this.#maxConcurrency&&this.#pending.length&&!this.#pending[0].admission){
         const job=this.#pending.shift();this.#active+=1;
         const run=this.#execute(job).finally(()=>{this.#active-=1;this.#activeRuns.delete(run);this.#schedule();});
         this.#activeRuns.add(run);
       }
-    }finally{this.#draining=false;if(!this.#closed&&this.#active<this.#maxConcurrency&&this.#pending.length)this.#schedule();}
+    }finally{this.#draining=false;if(!this.#closed&&this.#active<this.#maxConcurrency&&this.#pending.length&&!this.#pending[0].admission)this.#schedule();}
   }
   async #execute(job){
     const controller=new AbortController();this.#controllers.set(job.id,controller);
     try{
       await this.#set(job,{status:'running'});
+      controller.signal.throwIfAborted();
       const result=await this.#run({workspaceId:job.workspaceId,role:job.role,jobId:job.id,request:job.request,signal:controller.signal});
+      controller.signal.throwIfAborted();
       if(!result||!result.artifact||typeof result.artifact!=='object')throw new BrowserGatewayError('InvalidWorkerOutput',502);
       const artifactBytes=Buffer.byteLength(JSON.stringify(result.artifact));
       if(artifactBytes>BROWSER_JOB_LIMITS.artifactBytes)throw new BrowserGatewayError('ArtifactTooLarge',502);
       await this.#saveArtifact(job.workspaceId,job.id,result.artifact,job.expiresAt);
-      await this.#set(job,{status:'completed',summary:result.summary||null,artifactAvailable:true});
+      const completed = {...job, status:'completed', updatedAt:new Date(this.#now()).toISOString(), summary:result.summary||null, artifactAvailable:true};
+      await this.#persist(this.#public(completed));
+      Object.assign(job, completed);
     }catch(error){
       await this.#set(job,{status:'failed',errorCode:safeCode(error?.code)}).catch(()=>{});
     }finally{job.request=null;this.#controllers.delete(job.id);}
@@ -60,8 +80,12 @@ export class BrowserJobQueue{
   async close(){
     this.#closed=true;
     const pending=this.#pending.splice(0);
-    await Promise.allSettled(pending.map(job=>this.#set(job,{status:'failed',errorCode:'BrowserServiceRestarted'})));
     for(const controller of this.#controllers.values())controller.abort(new BrowserGatewayError('BrowserServiceRestarted',503));
+    await Promise.allSettled(pending.map(async job => {
+      await job.admission;
+      job.request = null;
+      await this.#set(job,{status:'failed',errorCode:'BrowserServiceRestarted'});
+    }));
     await Promise.allSettled([...this.#activeRuns]);
   }
   get activeCount(){return this.#active;}

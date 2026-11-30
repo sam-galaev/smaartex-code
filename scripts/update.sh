@@ -2,7 +2,6 @@
 set -euo pipefail
 cd /opt/smaartex-code
 # Review source/version pins before invoking. No automatic pulls or Codex version changes.
-scripts/backup.sh
 node --test tests/broker.test.mjs tests/privacy-codex.test.mjs
 npm run typecheck
 npm --workspace apps/web run build

@@ -68,7 +68,7 @@ export default function CodeEditor({
 }: {
   path: string;
   value: string;
-  revision: string;
+  revision: number;
   onChange: (value: string) => void;
   onSave: () => void;
 }) {

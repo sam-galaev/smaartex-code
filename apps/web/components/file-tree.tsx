@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   File,
   Folder,
@@ -12,7 +12,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { api, post, errorText } from "@/lib/api";
+import { api, post, errorText, passiveReadHeaders } from "@/lib/api";
 import { Modal, ErrorBanner, Busy } from "./ui";
 interface Entry {
   name: string;
@@ -22,12 +22,14 @@ interface Entry {
 }
 export default function FileTree({
   id,
+  running,
   selected,
   onOpen,
   onChange,
   refreshKey,
 }: {
   id: string;
+  running: boolean;
   selected: string;
   onOpen: (path: string) => void;
   onChange: () => void;
@@ -42,29 +44,44 @@ export default function FileTree({
     path: string;
   } | null>(null);
   const [name, setName] = useState("");
+  const listingRequests = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = listingRequests.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, [id, running]);
   const load = useCallback(
-    async (path = "") => {
+    async (path = "", passive = false) => {
+      const requests = listingRequests.current;
+      requests.get(path)?.abort();
+      const request = new AbortController();
+      requests.set(path, request);
       try {
         const d = await api(
           `/api/workspaces/${id}/files?path=${encodeURIComponent(path)}`,
+          { signal: request.signal, headers: passive ? passiveReadHeaders : undefined },
         );
-        setDirs((old) => ({ ...old, [path]: d.entries || [] }));
+        if (!request.signal.aborted) setDirs((old) => ({ ...old, [path]: d.entries || [] }));
       } catch (e) {
-        setError(errorText(e));
+        if (!request.signal.aborted) setError(errorText(e));
+      } finally {
+        if (requests.get(path) === request) requests.delete(path);
       }
     },
     [id],
   );
   useEffect(() => {
-    void load("");
-    for (const path of expanded) if (path) void load(path);
-  }, [load, refreshKey]);
+    if (!running) return;
+    for (const path of expanded) void load(path, true);
+  }, [load, refreshKey, running]);
   async function toggle(path: string) {
     const open = new Set(expanded);
     if (open.has(path)) open.delete(path);
     else {
       open.add(path);
-      await load(path);
+      void load(path);
     }
     setExpanded(open);
   }
@@ -93,7 +110,6 @@ export default function FileTree({
         });
       else await post(base, { path: name, type: dialog.action });
       setDialog(null);
-      for (const p of expanded) await load(p);
       onChange();
     } catch (e) {
       setError(errorText(e));

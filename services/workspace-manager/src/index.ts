@@ -4,13 +4,15 @@ import Docker from 'dockerode';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import {readRuntimeCommand} from './runtime-command.ts';
 import {ZodError,z} from 'zod';
 import {readReleases,updateWindow,nextUpdateWindow,validTimezone,type UpdateState} from './updates.ts';
 import { CodexBridge } from './codex.ts';
 import {ensureArchiveArtifactDirectory,withArchiveArtifactDirectory,assertAgentCanReadArchiveArtifact} from './archive-artifacts.ts';
 import {conversationMode,modeSettings,type SavedPlan} from '../../../packages/shared/workflow.ts';
 import {registerWorkflowRoutes,isWorkflowBusy} from './workflow.ts';
+import {runPassiveWorkspaceRead,workspaceReadIsPassive,checkWorkspaceWake,workspaceStoppedError,idleStopSkipReason,stopWorkspaceRoles} from './workspace-idle.ts';
+import {registerWorkspaceRequestLeases} from './workspace-request-leases.ts';
 import {SessionLock} from './session-lock.ts';
 import {bridgeForCodexOperation} from './codex-approval.ts';
 import { cleanModelCatalog, requireVerifiedThreadModel, selectCleanModel, type CatalogModel } from '../../../packages/shared/clean-models.ts';
@@ -43,7 +45,7 @@ const runtimeDiagnostics=createRuntimeDiagnostics();
 const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
 const app=Fastify({logger:false,bodyLimit:3*1024*1024});
 await app.register(websocket,{options:{maxPayload:1024*1024}});
-type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,threads:string[],archivedThreads?:string[],threadReplacements?:{[threadId:string]:string},threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},threadContextUsage?:{[threadId:string]:ContextUsage},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState,runtimeEnvironmentPending?:boolean,runtimeImages?:PackageImages,packageTransition?:{previousImages:PackageImages;nextImages:PackageImages}};
+type Record={id:string,ownerId:string,slot:number,createdAt:string,lastActiveAt:string,deletedAt?:string,approvedDigest?:string,manualStopped?:boolean,idleStopped?:boolean,threads:string[],archivedThreads?:string[],threadReplacements?:{[threadId:string]:string},threadModels?:{[threadId:string]:string},threadPlans?:{[threadId:string]:SavedPlan},threadContextUsage?:{[threadId:string]:ContextUsage},freshThreads?:{[threadId:string]:any},agentReadOnly?:boolean,agentImage?:string,codexVersion?:string,timezone?:string,update?:UpdateState,runtimeEnvironmentPending?:boolean,runtimeImages?:PackageImages,packageTransition?:{previousImages:PackageImages;nextImages:PackageImages}};
 const registryFile=path.join(root,'manager','registry.json');
 await fs.mkdir(path.dirname(registryFile),{recursive:true,mode:0o700});
 let registry:Record[]=[];
@@ -121,7 +123,7 @@ async function ensurePackageSocket(r:Record){
   if(packageSockets.has(r.id))return;
   const socket=await createPackageSocket({directory:packageSocketDirectory(r),tokens:{shell:packageToken(r,'shell'),agent:packageToken(r,'agent')},
     canInstall:role=>{record(r.id);return role==='shell'||!r.agentReadOnly;},
-    install:packages=>requestPackages(record(r.id),packages),status:()=>packageStatus(record(r.id)),
+    install:packages=>workspaceLeases.run(r.id,()=>requestPackages(record(r.id),packages)),status:()=>packageStatus(record(r.id)),
   });
   packageSockets.set(r.id,socket);
 }
@@ -136,7 +138,6 @@ async function refreshRuntimeImages(r:Record){
   await persist();
 }
 function fail(message:string,statusCode=400):never{throw Object.assign(new Error(message),{statusCode});}
-function releaseWorkspaceWebsocketLease(req:any){if(!req.workspaceWebsocketLease)return;req.workspaceWebsocketLease=false;const id=req.workspaceWebsocketLeaseId;inflight.set(id,Math.max(0,(inflight.get(id)||1)-1));}
 function uuid(value:unknown):string{if(typeof value!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))fail('Invalid workspace identifier');return value.toLowerCase();}
 function record(id:unknown,includeDeleted=false){const r=registry.find(x=>x.id===uuid(id));if(!r||r.deletedAt&&!includeDeleted)fail('Workspace not found',404);return r;}
 function resolveThreadReplacement(r:Record,threadId:string){const seen=new Set<string>();let current=threadId;while(r.threadReplacements?.[current]&&!seen.has(current)){seen.add(current);current=r.threadReplacements[current];}return current;}
@@ -144,24 +145,17 @@ function names(r:Record){return {shell:`smaartex-ws-${r.id}-shell`,agent:`smaart
 function auth(req:any){const actual=Buffer.from((req.headers.authorization||'').replace(/^Bearer /,''));const expected=Buffer.from(key);if(actual.length!==expected.length||!timingSafeEqual(actual,expected))fail('Unauthorized',401);}
 app.addHook('onRequest',async(req:any)=>{
  if(req.url.split('?')[0]!=='/healthz')auth(req);
- const id=req.url.match(/^(?:\/ws)?\/workspaces\/([0-9a-f-]{36})\//)?.[1];
- if(id&&!req.url.endsWith('/status')){if(updating.has(id))fail('Codex is updating; retry shortly',503);inflight.set(id,(inflight.get(id)||0)+1);if(req.url.startsWith('/ws/')){req.workspaceWebsocketLease=true;req.workspaceWebsocketLeaseId=id;}else req.workspaceLease=id;}
 });
-app.addHook('onResponse',async(req:any)=>{if(req.workspaceLease)inflight.set(req.workspaceLease,Math.max(0,(inflight.get(req.workspaceLease)||1)-1));releaseWorkspaceWebsocketLease(req);});
+const workspaceLeases=registerWorkspaceRequestLeases(app,inflight,updating);
 app.setErrorHandler((e:any,req,reply)=>{const privacy=typeof e.message==='string'&&e.message.startsWith('Privacy policy violation'),status=e instanceof ZodError?400:privacy?409:e.statusCode||500,safeCode=e?.code==='ARCHIVE_ARTIFACT_PATH_UNSAFE'?'ARCHIVE_ARTIFACT_PATH_UNSAFE':undefined;process.stderr.write(JSON.stringify({service:'workspace-manager',event:'runtime.error',route:req.routeOptions.url,status})+'\n');reply.code(status).send({error:e instanceof ZodError?'Некорректные параметры запроса':privacy?'Privacy policy violation / unsupported Codex version':e.statusCode?e.message:'Runtime operation failed',...(safeCode?{code:safeCode}:{})});});
 app.get('/healthz',async()=>({ok:true,service:'workspace-manager'}));
 async function inspect(name:string){try{return await docker.getContainer(name).inspect();}catch(e:any){if(e.statusCode===404)return null;throw e;}}
 async function command(r:Record,cmd:string[],input?:string,containerType:'shell'|'agent'='shell',timeout=15000):Promise<{stdout:string,stderr:string,code:number}>{
   const container=docker.getContainer(names(r)[containerType]);
   const exec=await container.exec({Cmd:cmd,AttachStdout:true,AttachStderr:true,AttachStdin:input!==undefined,Tty:false,User:'1000:1000',WorkingDir:'/workspace'});
-  const stream:any=await exec.start({hijack:true,stdin:input!==undefined});
-  const stdout=new PassThrough(),stderr=new PassThrough();docker.modem.demuxStream(stream,stdout,stderr);
-  let out='',err='';stdout.on('data',x=>{out+=x.toString();if(out.length>4*1024*1024)stream.destroy();});stderr.on('data',x=>{err+=x.toString();if(err.length>65536)stream.destroy();});
-  if(input!==undefined)stream.end(input);
-  await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{stream.destroy();reject(new Error('Runtime command timed out'));},timeout);stream.on('end',()=>{clearTimeout(timer);resolve();});stream.on('error',(e:any)=>{clearTimeout(timer);reject(e);});});
-  const state=await exec.inspect();return {stdout:out,stderr:err,code:state.ExitCode??1};
+  return readRuntimeCommand(docker,exec,input,timeout);
 }
-async function file(r:Record,request:any,diagnosticMethod='workspace',workspaceReady=false){return withWorkspaceReady(workspaceReady,()=>ensureRunning(r,false,undefined,diagnosticMethod),async()=>{const result=await runtimeDiagnostics.measure(r.id,diagnosticMethod,'policy_file_command',()=>command(r,['python3','/usr/local/lib/smaartex-files.py'],JSON.stringify(request)));let answer;try{answer=JSON.parse(result.stdout);}catch{fail('File operation failed',500);}if(!answer.ok)fail(answer.error||'Project operation refused',answer.code===2?404:400);r.lastActiveAt=new Date().toISOString();return answer.result;});}
+async function file(r:Record,request:any,diagnosticMethod='workspace',workspaceReady=false){return withWorkspaceReady(workspaceReady,()=>ensureRunning(r,false,undefined,diagnosticMethod),async()=>{const result=await runtimeDiagnostics.measure(r.id,diagnosticMethod,'policy_file_command',()=>command(r,['python3','/usr/local/lib/smaartex-files.py'],JSON.stringify(request)));let answer;try{answer=JSON.parse(result.stdout);}catch{fail('File operation failed',500);}if(!answer.ok)fail(answer.error||'Project operation refused',answer.code===2?404:400);if(!workspaceReadIsPassive())r.lastActiveAt=new Date().toISOString();return answer.result;});}
 async function directory(p:string){await fs.mkdir(p,{recursive:true,mode:0o700});await fs.chown(p,1000,1000);}
 async function diskGuard(){const s=await fs.statfs(root);if(s.bavail*s.bsize<2*1024*1024*1024)fail('Less than 2 GiB of disk remains; free space before starting workspaces',507);}
 async function createStorage(r:Record){
@@ -215,16 +209,20 @@ function verifyPersistentMounts(r:Record,role:'shell'|'agent',container:any){
   if(binds.length!==expected.length)fail('Runtime migration refused: unexpected persistent mount',409);
 }
 async function ensureRunning(r:Record,explicit=false,websocketOwner?:number,diagnosticMethod='workspace'){return serial(async()=>{
+  const passive=workspaceReadIsPassive();
+  checkWorkspaceWake(r,explicit,passive);
+  const n=names(r);
+  // Older records lack an idle-stop marker. A background read never starts a stopped role.
+  const initial=passive?{shell:await inspect(n.shell),agent:await inspect(n.agent)}:undefined;
+  if(initial&&(!initial.shell?.State.Running||!initial.agent?.State.Running))throw workspaceStoppedError();
   if(r.packageTransition){
     if(!explicit)fail('Package image recovery is pending; use Start to restore the workspace first',409);
     await recoverPackageTransition(r);
   }
-  if(explicit){r.manualStopped=false;await persist();}
-  else if(r.manualStopped)fail('Workspace was stopped explicitly; use Start before opening files, terminal or Codex',409);
   await runtimeDiagnostics.measure(r.id,diagnosticMethod,'package_socket',()=>ensurePackageSocket(r));
   await runtimeDiagnostics.measure(r.id,diagnosticMethod,'runtime_image_preparation',()=>refreshRuntimeImages(r));
-  const n=names(r);const containers=await runtimeDiagnostics.measure(r.id,diagnosticMethod,'docker_preflight',async()=>{
-    const shell=await inspect(n.shell),agent=await inspect(n.agent);
+  const containers=await runtimeDiagnostics.measure(r.id,diagnosticMethod,'docker_preflight',async()=>{
+    const shell=initial?initial.shell:await inspect(n.shell),agent=initial?initial.agent:await inspect(n.agent);
     // Compose recreations detach shared service containers from dynamic networks.
     for(const role of ['shell','agent'] as const)await ensureNetwork(r,role);
     return {shell,agent};
@@ -274,7 +272,12 @@ async function ensureRunning(r:Record,explicit=false,websocketOwner?:number,diag
     catch(error){for(const name of [n.shell,n.agent]){const c=await inspect(name);if(c?.State.Running)await docker.getContainer(name).stop({t:5}).catch(()=>{});}throw error;}
   }
   await runtimeDiagnostics.measure(r.id,diagnosticMethod,'archive_artifact_sweep',()=>sweepArchiveArtifacts(r));
-  r.lastActiveAt=new Date().toISOString();await persist();return {status:'running'};
+  if(!passive){
+    if(explicit)r.manualStopped=false;
+    delete r.idleStopped;
+    r.lastActiveAt=new Date().toISOString();await persist();
+  }
+  return {status:'running'};
 },`ensure-running:${diagnosticMethod}`,r.id);}
 async function applyPackageImages(r:Record,images:PackageImages){
   if(updating.has(r.id)||initializing.has(r.id)||accessChanges.has(r.id)||isWorkflowBusy(r.id)||agents.get(r.id)?.busy||websocketInitializations.has(r.id)||terminals.get(r.id)?.size)fail('Finish active work before applying packages',409);
@@ -338,7 +341,28 @@ async function sweepArchiveArtifacts(r:Record){
     for(const name of await fs.readdir(access.directoryFdPath)){if(!/^[0-9a-f-]{36}\.txt(?:\.tmp)?$/i.test(name))continue;const file=access.childPath(name),stat=await fs.lstat(file).catch(()=>null);if(stat?.isSymbolicLink()||stat?.isFile()&&Date.now()-stat.mtimeMs>60*60*1000)await fs.unlink(file).catch(()=>{});}
   });
 }
-async function stop(r:Record,reason:'manual'|'idle'='manual'){return serial(async()=>{if(reason==='idle'&&(await status(r)).busy)return {status:'running',skipped:'busy'};r.manualStopped=r.manualStopped===true||reason==='manual';await persist();agents.get(r.id)?.close(1008,'Workspace stopped');agents.delete(r.id);for(const stream of terminals.get(r.id)||[]){stream.smaartexPeer?.close(1008,'Workspace stopped');stream.destroy();}terminals.delete(r.id);for(const name of [names(r).shell,names(r).agent]){const s=await inspect(name);if(s?.State.Running)await docker.getContainer(name).stop({t:15});}return {status:'stopped'};},'stop',r.id);}
+async function stop(r:Record,reason:'manual'|'idle'='manual',expectedLastActiveAt?:string){
+  return serial(async()=>{
+    if(reason==='idle'){
+      const activity=await status(r);
+      const occupied=workspaceLeases.hasForeground(r.id)||initializing.has(r.id)||accessChanges.has(r.id)||updating.has(r.id)||isWorkflowBusy(r.id)||!!r.packageTransition;
+      const skipped=idleStopSkipReason(activity,r.lastActiveAt,expectedLastActiveAt,occupied,agents.get(r.id)?.ready===true);
+      if(skipped)return {status:'running',skipped};
+      updating.add(r.id);
+    }
+    try{
+      if(reason==='manual')r.manualStopped=true;else r.idleStopped=true;
+      await persist();
+      agents.get(r.id)?.close(1008,'Workspace stopped');agents.delete(r.id);
+      for(const stream of terminals.get(r.id)||[]){stream.smaartexPeer?.close(1008,'Workspace stopped');stream.destroy();}
+      terminals.delete(r.id);
+      await stopWorkspaceRoles([names(r).shell,names(r).agent],
+        async name=>(await inspect(name))?.State.Running===true,
+        name=>docker.getContainer(name).stop({t:15}));
+      return {status:'stopped'};
+    }finally{if(reason==='idle')updating.delete(r.id);}
+  },'stop',r.id);
+}
 async function setAgentAccess(r:Record,readOnly:boolean){
   await ensureRunning(r);
   return serial(async()=>{
@@ -361,7 +385,7 @@ async function status(r:Record){
   const n=names(r),s=await inspect(n.shell),a=await inspect(n.agent);let hasProcesses=false,agentServerRunning=false;const version=r.codexVersion||a?.Config.Image.match(/:(\d+\.\d+\.\d+)/)?.[1]||null;
   const environmentPending=runtimeEnvironmentMigration({shell:s,agent:a},false,r.runtimeImages).stale.length>0;
   for(const [role,c]of [['shell',s],['agent',a]] as const)if(c?.State.Running){const top:any=await docker.getContainer(c.Id).top({ps_args:'-eo pid,args'});for(const row of top.Processes||[]){const cmd=row.slice(1).join(' ');if(role==='agent'&&/(^|\/)codex app-server(?: |$)/.test(cmd))agentServerRunning=true;if(!/^((\/usr\/bin\/)?tini\b|sleep infinity$|codex app-server\b|.*\/codex app-server\b|.*codex-code-mode-host(?: |$)|ps -eo pid,args$)/.test(cmd))hasProcesses=true;}}
-  return {packages:await packageStatus(r),id:r.id,ownerId:r.ownerId,codexVersion:version,agentImage:r.agentImage||image,update:r.update||null,timezone:r.timezone||null,nextUpdateAt:nextUpdateWindow(r.timezone),status:s?.State.Running&&a?.State.Running?'running':'stopped',manualStopped:!!r.manualStopped,lastActiveAt:r.lastActiveAt,busy:hasProcesses||!!agents.get(r.id)?.busy||!!terminals.get(r.id)?.size||websocketInitializations.has(r.id),hasProcesses,agentServerRunning,terminals:terminals.get(r.id)?.size||0,activeTurn:!!agents.get(r.id)?.busy,runtimeEnvironmentPending:!!r.runtimeEnvironmentPending||environmentPending,deletedAt:r.deletedAt||null};
+  return {packages:await packageStatus(r),id:r.id,ownerId:r.ownerId,codexVersion:version,agentImage:r.agentImage||image,update:r.update||null,timezone:r.timezone||null,nextUpdateAt:nextUpdateWindow(r.timezone),status:s?.State.Running&&a?.State.Running?'running':'stopped',manualStopped:!!r.manualStopped,idleStopped:!!r.idleStopped,lastActiveAt:r.lastActiveAt,busy:hasProcesses||!!agents.get(r.id)?.busy||!!terminals.get(r.id)?.size||websocketInitializations.has(r.id),hasProcesses,agentServerRunning,terminals:terminals.get(r.id)?.size||0,activeTurn:!!agents.get(r.id)?.busy,runtimeEnvironmentPending:!!r.runtimeEnvironmentPending||environmentPending,deletedAt:r.deletedAt||null};
 }
 async function policy(r:Record,diagnosticMethod='workspace',workspaceReady=false){const p=await file(r,{action:'policy'},diagnosticMethod,workspaceReady);return {...p,approved:p.files.length===0||r.approvedDigest===p.digest,canApprove:!p.forbidden};}
 async function readyAgent(r:Record,websocketOwner?:number,allowUnapprovedRead=false,diagnosticMethod='websocket'){
@@ -378,7 +402,26 @@ async function readyAgent(r:Record,websocketOwner?:number,allowUnapprovedRead=fa
   if(initializing.has(r.id))return initializing.get(r.id)!;
   const version=await runtimeDiagnostics.measure(r.id,diagnosticMethod,'ready.codex_version',()=>command(r,['codex','--version'],undefined,'agent'));const actual=version.stdout.trim().match(/^codex-cli (\d+\.\d+\.\d+)$/)?.[1];if(version.code!==0||!actual||(r.codexVersion&&r.codexVersion!==actual))fail('Unexpected Codex runtime version',409);r.codexVersion=actual;
   if(agents.get(r.id)?.ready)return agents.get(r.id)!;if(initializing.has(r.id))return initializing.get(r.id)!;
-  const operation=(async()=>{r.threadContextUsage={};await persist();const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans,{saved:{},onUpdate:async(id,usage)=>{r.threadContextUsage??={};if(usage)r.threadContextUsage[id]=usage;else delete r.threadContextUsage[id];await persist();}},r.id);bridge.version=actual;bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));agents.set(r.id,bridge);try{await runtimeDiagnostics.measure(r.id,diagnosticMethod,'ready.bridge_start_and_audit',()=>bridge.start(false));return bridge;}catch(e:any){bridge.close();agents.delete(r.id);if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);throw e;}finally{initializing.delete(r.id);}})();initializing.set(r.id,operation);return operation;
+  const operation=(async()=>{
+    r.threadContextUsage={};
+    await persist();
+    const bridge=new CodexBridge(docker,docker.getContainer(names(r).agent),async(id)=>{if(!r.threads.includes(id)){r.threads.push(id);await persist();}},async(id,plan)=>{r.threadPlans??={};r.threadPlans[id]=plan;await persist();},r.threadPlans,{saved:{},onUpdate:async(id,usage)=>{r.threadContextUsage??={};if(usage)r.threadContextUsage[id]=usage;else delete r.threadContextUsage[id];await persist();}},r.id);
+    bridge.version=actual;
+    bridge.freshThreads=new Map(Object.entries(r.freshThreads||{}));
+    agents.set(r.id,bridge);
+    try {
+      await runtimeDiagnostics.measure(r.id,diagnosticMethod,'ready.bridge_start_and_audit',()=>bridge.start(false));
+      return bridge;
+    } catch(e:any) {
+      bridge.close();
+      agents.delete(r.id);
+      if(e.message?.startsWith('Privacy policy violation'))fail(e.message,409);
+      throw e;
+    }
+  })();
+  initializing.set(r.id,operation);
+  try { return await operation; }
+  finally { initializing.delete(r.id); }
 }
 async function availableCleanModels(bridge:CodexBridge){
   const models:CatalogModel[]=[],seen=new Set<string>();let cursor:string|undefined;
@@ -399,7 +442,7 @@ app.post('/workspaces/:id/create',async(req:any)=>{
   await diskGuard();const candidate=(await readReleases(root)).candidate;const r:Record={id,ownerId,slot,createdAt:new Date().toISOString(),lastActiveAt:new Date().toISOString(),threads:[],...(candidate?{agentImage:candidate.imageId,codexVersion:candidate.version}:{})};await createStorage(r);registry.push(r);await persist();return {id,status:'stopped'};},'create-workspace',id);
 });
 app.post('/workspaces/:id/start',async(req:any)=>ensureRunning(record(req.params.id),true));
-app.post('/workspaces/:id/stop',async(req:any)=>stop(record(req.params.id),req.body?.reason==='idle'?'idle':'manual'));
+app.post('/workspaces/:id/stop',async(req:any)=>stop(record(req.params.id),req.body?.reason==='idle'?'idle':'manual',req.body?.expectedLastActiveAt));
 app.get('/workspaces/:id/status',async(req:any)=>status(record(req.params.id)));
 app.get('/workspaces/:id/packages',async(req:any)=>packageStatus(record(req.params.id)));
 app.post('/workspaces/:id/packages',async(req:any,reply)=>{const r=record(req.params.id);const input=z.object({packages:z.array(z.string()).min(1).max(50)}).strict().parse(req.body);const result=await requestPackages(r,input.packages);reply.code(202);return result;});
@@ -453,8 +496,9 @@ app.post('/runtime/updates/apply',async(req:any)=>{
   const old=await inspect(names(r).agent),packageState=await packageJobs.getState(r.id);
   const packageStateActive=packageState&&['queued','building','pending_restart'].includes(packageState.status);
   if(packageStateActive){r.update={state:'deferred',checkedAt:now.toISOString(),reason:'Package installation is in progress',version:candidate.version};await persist();return r.update;}
-  const st=await status(r);
-  if(st.busy||initializing.has(r.id)||(inflight.get(r.id)||0)>0){r.update={state:'deferred',checkedAt:now.toISOString(),reason:'Workspace is busy',version:candidate.version};await persist();return r.update;}
+  const workspaceBusy=async()=>(await status(r)).busy||initializing.has(r.id)||(inflight.get(r.id)||0)>0;
+  const deferBusy=async()=>{r.update={state:'deferred',checkedAt:now.toISOString(),reason:'Workspace is busy',version:candidate.version};await persist();return r.update;};
+  if(await workspaceBusy())return deferBusy();
   if(!req.body?.bootstrap&&r.update?.state==='rolled_back'&&r.update.candidateImage===candidate.imageId)return r.update;
   const next=await docker.getImage(candidate.imageId).inspect();if(next.Id!==candidate.imageId)fail('Candidate image mismatch',409);
   const runtimeBase=(await docker.getImage(image).inspect()).Id;
@@ -470,6 +514,10 @@ app.post('/runtime/updates/apply',async(req:any)=>{
   if(sourceIsCurrent&&packageBaseIsCurrent&&(!installedPackages.length?currentEffective===candidateAgentBase:true))return {state:'current'};
   updating.add(r.id);
   try{
+    // Image resolution can await Docker builds. Check activity again with admission closed.
+    if(await workspaceBusy())return await deferBusy();
+    const currentPackages=await packageJobs.getState(r.id);
+    if(currentPackages?.jobId!==packageState?.jobId||currentPackages?.status!==packageState?.status||currentPackages?.updatedAt!==packageState?.updatedAt)return await deferBusy();
     const wasRunning=!!old?.State.Running,previousImage=old?.Image||previousRuntimeImages.agent,previousAgentSource=r.agentImage??null,previousCodexVersion=r.codexVersion,previousPackageState=packageState?structuredClone(packageState):null;
     let nextAgentImage=candidateAgentBase,nextPackageState:any;
     if(installedPackages.length){
@@ -598,16 +646,16 @@ app.post('/workspaces/:id/codex/rpc',async(req:any,reply:any)=>{
     if(!bridge.plans.get(input.threadId)?.last_plan&&saved){const current=bridge.snapshot(input.threadId);const plan={last_plan:String(saved.text||'').replace(/^\s*<proposed_plan>\s*|\s*<\/proposed_plan>\s*$/g,''),plan:current.plan,plan_explanation:current.plan_explanation};bridge.plans.set(input.threadId,plan);r.threadPlans??={};r.threadPlans[input.threadId]=plan;}
     Object.assign(result.thread,bridge.snapshot(input.threadId));
   }
-  r.lastActiveAt=new Date().toISOString();await persist();return result;
+  if(!workspaceReadIsPassive())r.lastActiveAt=new Date().toISOString();await persist();return result;
 });
 });
 app.get('/ws/workspaces/:id/codex',{websocket:true},(socket,req:any)=>{
-  const workspaceId=uuid(req.params.id),initialization=websocketInitializations.begin(workspaceId),ownerToken=initialization.token;releaseWorkspaceWebsocketLease(req);
+  const workspaceId=uuid(req.params.id),initialization=websocketInitializations.begin(workspaceId),ownerToken=initialization.token;workspaceLeases.releaseWebsocket(req);
   socket.on('close',()=>{initialization.cancel();runtimeDiagnostics.emit(workspaceId,'websocket','websocket_initialization','cancelled');});
   let after=Number(req.query.after)||0;
   const collect=(raw:any)=>{try{const m=JSON.parse(raw.toString());if(m.type==='replay'&&Number.isSafeInteger(m.after))after=m.after;}catch{socket.close(1008);}};
   socket.on('message',collect);
-  void(async()=>{const r=record(req.params.id);if(initialization.cancelled)return;const bridge=await codexSerialCancellable(r.id,'websocket',()=>initialization.cancelled,initialization.activate,()=>readyAgent(r,ownerToken,true,'websocket'));socket.off('message',collect);if(bridge&&!initialization.cancelled&&socket.readyState===1)bridge.attach(socket,after);})().catch(()=>{if(socket.readyState===1)socket.close(registry.find(r=>r.id===req.params.id)?.manualStopped?1008:1011,'Codex unavailable: check project policy and connection');}).finally(initialization.complete);
+  void runPassiveWorkspaceRead(async()=>{const r=record(req.params.id);if(initialization.cancelled)return;const bridge=await codexSerialCancellable(r.id,'websocket',()=>initialization.cancelled,initialization.activate,()=>readyAgent(r,ownerToken,true,'websocket'));socket.off('message',collect);if(bridge&&!initialization.cancelled&&socket.readyState===1)bridge.attach(socket,after);}).catch((error)=>{if(socket.readyState===1)socket.close(error?.code==='WORKSPACE_STOPPED'?1008:1011,'Codex unavailable: check project policy and connection');}).finally(initialization.complete);
 });
 
 for(const r of registry){

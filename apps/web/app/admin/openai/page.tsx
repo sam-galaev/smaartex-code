@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ShieldCheck,
   ExternalLink,
@@ -10,6 +10,7 @@ import {
   Info,
 } from "lucide-react";
 import { api, post, errorText, dateText } from "@/lib/api";
+import { useVisibleRefresh } from "@/lib/use-visible-refresh";
 import { RequireSession } from "@/lib/session";
 import { AppShell, Status, ErrorBanner, Busy } from "@/components/ui";
 function OpenAIPage() {
@@ -18,20 +19,17 @@ function OpenAIPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"siwc" | "device">("siwc");
-  const refresh = useCallback(async () => {
+  const readStatus = useCallback(async (signal: AbortSignal) => {
     try {
-      const d = await api("/api/admin/openai/status");
+      const d = await api("/api/admin/openai/status", { signal });
+      if (signal.aborted) return;
       setStatus(d);
       if (d.status === "connected") setDevice(null);
     } catch (e) {
-      setError(errorText(e));
+      if (!signal.aborted) setError(errorText(e));
     }
   }, []);
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+  const refresh = useVisibleRefresh(readStatus, 5000);
   async function action(what: string) {
     if (
       what === "disconnect" &&

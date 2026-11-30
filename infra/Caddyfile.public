@@ -76,3 +76,6 @@ Allow: /` 200
 		redir https://code.smaartex.com{uri} 308
 	}
 }
+
+# SMAARTEX masterclass
+import /data/smaartex-masterclass/ingress/active.caddy

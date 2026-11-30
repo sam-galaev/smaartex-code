@@ -97,7 +97,7 @@ services:
     mem_limit: 384m
   browser-controller:
     profiles: [browser-gateway]
-    image: smaartex-browser-gateway:1.0.0
+    image: smaartex-browser-controller:1.0.0
     build:
       context: ..
       dockerfile: docker/service.Dockerfile
@@ -180,7 +180,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 128m
   egress:
-    image: smaartex-egress:railway-ssh-v1
+    image: smaartex-egress:supabase-pooler-v1
     build:
       context: ..
       dockerfile: infra/egress.Dockerfile

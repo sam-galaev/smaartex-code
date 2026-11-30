@@ -1,12 +1,13 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, Globe, Play, RefreshCw, Square } from "lucide-react";
-import { api, errorText, post } from "@/lib/api";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
+import { api, errorText, passiveReadHeaders, post } from "@/lib/api";
 import { Busy, ErrorBanner } from "./ui";
 
 type PreviewState = { command: string; target: "shell" | "agent"; port: number; status: "stopped" | "starting" | "running" | "failed"; log: string; managed?: boolean; suggestedCommand?: string };
 
-export default function PreviewPanel({ id, running }: { id: string; running: boolean }) {
+export default function PreviewPanel({ active, id, running }: { active: boolean; id: string; running: boolean }) {
   const base = `/api/workspaces/${id}`;
   const [state, setState] = useState<PreviewState | null>(null);
   const [command, setCommand] = useState("");
@@ -20,16 +21,19 @@ export default function PreviewPanel({ id, running }: { id: string; running: boo
   const hydrated = useRef(false);
   const requestInFlight = useRef(false);
   const previousStatus = useRef<string | undefined>(undefined);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (signal?: AbortSignal) => {
     if (!running) return;
     try {
-      const data = await api<PreviewState>(`${base}/preview`);
+      const data = await api<PreviewState>(`${base}/preview`, { signal, headers: signal ? passiveReadHeaders : undefined });
+      if (signal?.aborted) return;
       setState(data);
       if (!hydrated.current) { hydrated.current = true; setCommand(data.command || ""); setTarget(data.target || "shell"); setSuggestion(data.suggestedCommand || ""); }
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { if (!signal?.aborted) setError(errorText(e)); }
   }, [base, running]);
-  useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 4000); return () => clearInterval(timer); }, [refresh]);
-  const openPreview = useCallback(async (separate = false) => {
+  useEffect(() => {
+    if (active && running) return pollWhileVisible(refresh, 4000);
+  }, [active, running, refresh]);
+  const openPreview = useCallback(async (separate = false, passive = false) => {
     if (requestInFlight.current) return;
     const tab = separate ? window.open("about:blank", "_blank") : null;
     if (tab) tab.opener = null;
@@ -37,7 +41,7 @@ export default function PreviewPanel({ id, running }: { id: string; running: boo
     requestInFlight.current = true;
     setBusy(true); setError("");
     try {
-      const data = await post(`${base}/preview-ticket`);
+      const data = await api(`${base}/preview-ticket`, { method: "POST", body: "{}", headers: passive ? passiveReadHeaders : undefined });
       const next = new URL(data.url, location.href);
       if (next.hostname === location.hostname) throw new Error("Для превью требуется отдельный адрес проекта.");
       if (tab) tab.location.replace(next.href);
@@ -45,11 +49,12 @@ export default function PreviewPanel({ id, running }: { id: string; running: boo
     } catch (e) { tab?.close(); setError(errorText(e)); } finally { requestInFlight.current = false; setBusy(false); }
   }, [base]);
   useEffect(() => {
-    if (state?.status === "running" && previousStatus.current !== "running") void openPreview();
+    if (!active || !running) return;
+    if (state?.status === "running" && previousStatus.current !== "running") void openPreview(false, true);
     if (state?.status === "stopped" || state?.status === "failed") setUrl("");
     previousStatus.current = state?.status;
-  }, [state?.status, openPreview]);
-  useEffect(() => { if (!running) { setUrl(""); previousStatus.current = undefined; } }, [running]);
+  }, [active, running, state?.status, openPreview]);
+  useEffect(() => { if (!running) { setState(null); setUrl(""); previousStatus.current = undefined; } }, [running]);
   async function configure(start: boolean) {
     setBusy(true); setError("");
     try {

@@ -1,5 +1,7 @@
 import type { ContextUsage } from "../../../packages/shared/context-usage";
 
+export const passiveReadHeaders = { "X-Smaartex-Passive": "1" };
+
 let csrf = "";
 export const setCsrf = (value: string) => {
   csrf = value;

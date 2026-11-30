@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/backup-extract.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs tests/egress-policy.test.mjs tests/firewall-refresh.test.mjs",
+    "test": "node --test tests/broker.test.mjs tests/broker-http.test.mjs tests/broker-oauth-fixture.test.mjs tests/quota.test.mjs tests/clean-models.test.mjs tests/update-window.test.mjs tests/rollout-policy.test.mjs tests/egress-policy.test.mjs tests/firewall-refresh.test.mjs",
     "test:runtime": "node --test tests/codex-runtime.test.mjs tests/privacy-codex.test.mjs",
     "test:rollout": "node --test tests/updater-runtime.test.mjs",
     "test:workflow": "node --import tsx --test tests/workflow-*.test.mjs tests/archive-transfer.test.mjs tests/context-usage.test.mjs && node --test tests/chat-state.test.mjs",
@@ -18,14 +18,14 @@
     "test:capabilities-live": "node --import tsx --test tests/workspace-capabilities-live.mjs"
   },
   "dependencies": {
-    "fastify": "5.12.5",
+    "fastify": "5.12.6",
     "@fastify/cookie": "11.0.2",
     "@fastify/websocket": "11.2.0",
     "@fastify/rate-limit": "10.3.0",
     "argon2": "0.44.0",
     "pg": "8.16.3",
     "ws": "8.22.0",
-    "zod": "4.1.12",
+    "zod": "4.6.6",
     "dockerode": "5.0.1",
     "http-proxy": "1.18.1",
     "tsx": "4.20.6"
@@ -39,6 +39,6 @@
     "@types/http-proxy": "1.17.16"
   },
   "overrides": {
-    "dompurify": "3.4.16"
+    "dompurify": "3.4.17"
   }
 }

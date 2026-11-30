@@ -1,7 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, GitBranch, GitCommitHorizontal, GitPullRequest, MessageSquarePlus, Minus, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { api, errorText, post } from "@/lib/api";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
+import { api, errorText, passiveReadHeaders, post } from "@/lib/api";
 import { Busy, ErrorBanner, Modal } from "./ui";
 
 type ChangedFile = { path: string; oldPath?: string; status: string; staged: boolean; unstaged: boolean; untracked: boolean; additions: number | null; deletions: number | null; binary?: boolean; tooLarge?: boolean };
@@ -24,8 +25,8 @@ function diffLines(diff: string): DiffLine[] {
   });
 }
 
-export default function ChangesPanel({ id, running, agentBusy, refreshKey, threadId, onChanged, onReview, onOpenFile }: {
-  id: string; running: boolean; agentBusy: boolean; refreshKey: number; threadId: string | null;
+export default function ChangesPanel({ active, id, running, agentBusy, refreshKey, threadId, onChanged, onReview, onOpenFile }: {
+  active: boolean; id: string; running: boolean; agentBusy: boolean; refreshKey: number; threadId: string | null;
   onChanged: () => void; onReview: (text: string) => void; onOpenFile: (path: string) => void;
 }) {
   const base = `/api/workspaces/${id}`;
@@ -51,31 +52,37 @@ export default function ChangesPanel({ id, running, agentBusy, refreshKey, threa
   const threadRef = useRef(threadId);
   threadRef.current = threadId;
   const blocked = busy || agentBusy || changes?.busy || !running;
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (signal?: AbortSignal) => {
     if (!running) return;
     try {
-      const result = await api<ChangeSet>(`${base}/changes`);
+      const result = await api<ChangeSet>(`${base}/changes`, { signal, headers: signal ? passiveReadHeaders : undefined });
+      if (signal?.aborted) return;
       setChanges(result);
       setSelected((old) => result.files.some((f) => f.path === old) ? old : result.files[0]?.path || "");
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { if (!signal?.aborted) setError(errorText(e)); }
   }, [base, running]);
-  useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 8000); return () => clearInterval(timer); }, [refresh, refreshKey]);
   useEffect(() => {
+    if (active && running) return pollWhileVisible(refresh, 8000);
+  }, [active, running, refresh, refreshKey]);
+  useEffect(() => {
+    if (!active) return;
     if (!selected || !running) { setDiff(null); return; }
     let cancelled = false;
     setLoading(true); setDiff(null);
-    void api<FileDiff>(`${base}/diff?path=${encodeURIComponent(selected)}&scope=${scope}`).then((d) => { if (!cancelled) setDiff(d); }).catch((e) => { if (!cancelled) setError(errorText(e)); }).finally(() => { if (!cancelled) setLoading(false); });
+    void api<FileDiff>(`${base}/diff?path=${encodeURIComponent(selected)}&scope=${scope}`, { headers: passiveReadHeaders }).then((d) => { if (!cancelled) setDiff(d); }).catch((e) => { if (!cancelled) setError(errorText(e)); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [base, selected, scope, running, changes?.revision, refreshKey]);
+  }, [active, base, selected, scope, running, changes?.revision, refreshKey]);
+  useEffect(() => {
+    setDrafts([]); setDraftsReady(false); setComment(null); setRebindId(null);
+  }, [base, threadId]);
   useEffect(() => {
     let cancelled = false;
-    setDrafts([]); setDraftsReady(false); setComment(null); setRebindId(null);
-    if (!threadId) return;
-    void api(`${base}/codex/threads/${threadId}`).then((d) => {
+    if (!threadId || !running) return;
+    void api(`${base}/codex/threads/${threadId}`, { headers: passiveReadHeaders }).then((d) => {
       if (!cancelled) { setDrafts(d.thread?.review_drafts || d.review_drafts || []); setDraftsReady(true); }
     }).catch((e) => { if (!cancelled) setError(errorText(e)); });
     return () => { cancelled = true; };
-  }, [base, threadId]);
+  }, [base, threadId, running]);
   async function storeDrafts(next: ReviewDraft[]) {
     const selectedThread = threadId;
     if (!selectedThread || !draftsReady) return;

@@ -107,3 +107,31 @@ test('separate builder instances share one global build slot', async () => {
   assert.equal(creates, 4);
   assert.equal(peak, 1);
 });
+
+for (const truncated of [true,false]) test(truncated
+  ? 'truncated attach releases the build slot even when container.start is pending'
+  : 'the package build deadline also covers a stalled start acknowledgement', async () => {
+  const gate = Promise.withResolvers();
+  const timeoutMs = 80;
+  let removed = false;
+  const stream = new PassThrough();
+  const docker = {
+    modem: {demuxStream(source) { source.resume(); }},
+    getImage() { return {inspect:async()=>({Id:'sha256:'+'a'.repeat(64)})}; },
+    async createContainer() {return {
+      async attach(){return stream;},
+      async start(){if(truncated)stream.destroy();await gate.promise;},
+      async wait(){return {StatusCode:0};},
+      async remove(){removed=true;}
+    };}
+  };
+  const builder = new DockerPackageBuilder({docker, proxyNetwork:'fixture', proxyUrl:'http://fixture:3128',builderIp:'10.0.0.6',timeoutMs});
+  // A watchdog lets the original implementation unwind, including its configured timeout.
+  let expired=false;
+  const watchdog = setTimeout(()=>{expired=true;gate.resolve();},timeoutMs*4);
+  try {
+    await assert.rejects(builder.build({workspaceId:'w',jobId:'j',packages:['curl'],baseImages:{shell:'a',agent:'b'}}), truncated ? /premature close|disconnected/i : /timed out/i);
+    assert.equal(expired,false);
+    assert.equal(removed,true);
+  } finally {clearTimeout(watchdog);gate.resolve();}
+});

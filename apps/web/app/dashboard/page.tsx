@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState, FormEvent } from "react";
+import { useCallback, useState, FormEvent } from "react";
 import Link from "next/link";
 import {
   Plus,
@@ -16,6 +16,7 @@ import {
   Layers3,
 } from "lucide-react";
 import { api, post, errorText, dateText, Workspace } from "@/lib/api";
+import { useVisibleRefresh } from "@/lib/use-visible-refresh";
 import { RequireSession, useSession } from "@/lib/session";
 import { AppShell, Status, Modal, Busy, ErrorBanner } from "@/components/ui";
 function Dashboard() {
@@ -32,20 +33,17 @@ function Dashboard() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState("");
-  const refresh = useCallback(async () => {
+  const readStatus = useCallback(async (signal: AbortSignal) => {
     try {
-      setWorkspaces((await api("/api/workspaces?includeDeleted=1")).workspaces);
+      const data = await api("/api/workspaces?includeDeleted=1", { signal });
+      if (!signal.aborted) setWorkspaces(data.workspaces);
     } catch (e) {
-      setError(errorText(e));
+      if (!signal.aborted) setError(errorText(e));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
-  useEffect(() => {
-    void refresh();
-    const t = setInterval(() => void refresh(), 15000);
-    return () => clearInterval(t);
-  }, [refresh]);
+  const refresh = useVisibleRefresh(readStatus, 15000);
   const deleted = (w: Workspace) => !!(w.deleted_at || w.deletedAt);
   const active = workspaces.filter((w) => !deleted(w));
   const list = workspaces.filter(

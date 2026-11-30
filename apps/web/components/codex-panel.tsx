@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { ArrowUp, Plus, Square, MessageSquare, Archive, Pencil, Search, ShieldCheck, ChevronDown, CheckCircle2, LoaderCircle, AlertCircle, Terminal, FileCode2, Users, ListChecks, Folder, File, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, post, errorText, socketUrl, Thread } from "@/lib/api";
+import { api, post, errorText, passiveReadHeaders, socketUrl, Thread } from "@/lib/api";
 import { ChatMessage, PlanStep, itemText, messageFromItem, threadHistory, upsertMessage, mergeHistory, eventBelongsToThread, proposedPlan, mentionAt } from "@/lib/chat-state";
 import { Modal, ErrorBanner, Busy } from "./ui";
 import ContextUsageIndicator from "./context-usage";
@@ -29,6 +29,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [archives, setArchives] = useState<ChatArchive[]>([]);
   const [archiveTransfers, setArchiveTransfers] = useState<Record<string, {requestId:string;status:string;error?:string}>>({});
+  const transferScope = useRef<AbortController | null>(null);
   const watchedTransfers = useRef(new Set<string>());
   const [selected, setSelected] = useState<ChatThread | null>(null);
   const selectedRef = useRef<ChatThread | null>(null);
@@ -40,7 +41,12 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
   const sending = useRef(false);
   const answering = useRef(false);
   const [loading, setLoading] = useState(false);
-  const [turn, setTurn] = useState<string | null>(null);
+  const [turn, setDisplayedTurn] = useState<string | null>(null);
+  const activeTurnRef = useRef<string | null>(null);
+  const setTurn = useCallback((id: string | null) => {
+    activeTurnRef.current = id;
+    setDisplayedTurn(id);
+  }, []);
   const [turnState, setTurnState] = useState("");
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const workspaceBusyRef = useRef(false);
@@ -129,43 +135,70 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       draftTimers.current[key] = setTimeout(() => void saveDraft(key), 450);
     }
   }, [id, saveDraft]);
-  const refreshPolicy = useCallback(async () => {
+  const refreshPolicy = useCallback(async (passive = false) => {
     const generation = activityGeneration.current;
     try {
-      const result = await api(`${base}/policy`);
+      const result = await api(`${base}/policy`, { headers: passive ? passiveReadHeaders : undefined });
       if (generation === activityGeneration.current && activityScope.current?.id === id) setPolicy(result);
     } catch (e) { if (generation === activityGeneration.current && activityScope.current?.id === id) setError(errorText(e)); }
   }, [base, id]);
   const list = useCallback(async () => {
-    const generation = activityGeneration.current;
     try {
       const [result, archived] = await Promise.all([api(`${base}/codex/threads`), api(`${base}/codex/archives`)]);
-      if (generation !== activityGeneration.current || activityScope.current?.id !== id) return [];
+      if (activityScope.current?.id !== id) return [];
       setThreads(result.threads || []);
       setArchives(archived.archives || []);
       return (result.threads || []) as ChatThread[];
-    } catch (e) { if (generation === activityGeneration.current && activityScope.current?.id === id) setError(errorText(e)); return []; }
+    } catch (e) { if (activityScope.current?.id === id) setError(errorText(e)); return []; }
   }, [base, id]);
-  const watchArchiveTransfer = useCallback(async (sourceId:string, requestId:string) => {
-    const watchKey=`${sourceId}:${requestId}`;if(watchedTransfers.current.has(watchKey))return;watchedTransfers.current.add(watchKey);
-    try{
-      for(let attempt=0;attempt<500;attempt++){
-        const {transfer}=await api(`${base}/codex/archive-transfers/${requestId}`);
-        setArchiveTransfers(old=>({...old,[sourceId]:{requestId,status:transfer.status,error:transfer.error||undefined}}));
-        if(transfer.status==='completed'){
-          try{localStorage.removeItem(`smaartex:archive-transfer:${id}:${sourceId}`);}catch{}
-          const refreshed=await api(`${base}/codex/threads`);setThreads(refreshed.threads||[]);
-          const created=(refreshed.threads||[]).find((item:ChatThread)=>item.id===transfer.new_thread_id);if(created)void choose(created);
-          void api(`${base}/codex/archives`).then(data=>setArchives(data.archives||[])).catch(()=>{});return;
+  useEffect(() => {
+    const scope = new AbortController();
+    transferScope.current = scope;
+    watchedTransfers.current = new Set();
+    return () => { scope.abort(); transferScope.current = null; };
+  }, [base]);
+  const watchArchiveTransfer = useCallback(async (sourceId: string, requestId: string) => {
+    const signal = transferScope.current?.signal;
+    const watchKey = `${sourceId}:${requestId}`;
+    if (!signal || watchedTransfers.current.has(watchKey)) return;
+    const watching = watchedTransfers.current;
+    watching.add(watchKey);
+    try {
+      for (let attempt = 0; attempt < 500 && !signal.aborted; attempt++) {
+        const { transfer } = await api(`${base}/codex/archive-transfers/${requestId}`, { signal });
+        if (signal.aborted) return;
+        setArchiveTransfers(old => ({ ...old, [sourceId]: { requestId, status: transfer.status, error: transfer.error || undefined } }));
+        if (transfer.status === "completed") {
+          try { localStorage.removeItem(`smaartex:archive-transfer:${id}:${sourceId}`); } catch {}
+          const refreshed = await api(`${base}/codex/threads`, { signal });
+          if (signal.aborted) return;
+          setThreads(refreshed.threads || []);
+          const created = (refreshed.threads || []).find((item: ChatThread) => item.id === transfer.new_thread_id);
+          if (created) void choose(created, true);
+          const archiveList = await api(`${base}/codex/archives`, { signal });
+          if (!signal.aborted) setArchives(archiveList.archives || []);
+          return;
         }
-        if(transfer.status==='failed')return;
-        await new Promise(resolve=>setTimeout(resolve,1500));
+        if (transfer.status === "failed") return;
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            resolve();
+          };
+          const timer = setTimeout(finish, 1500);
+          signal.addEventListener("abort", finish, { once: true });
+        });
       }
-      setError('Подготовка архива ещё выполняется. Её статус сохранён в списке архивов.');
-    }catch(e){setError(errorText(e));}
-    finally{watchedTransfers.current.delete(watchKey);}
-  },[base,id]);
-  useEffect(()=>{for(const archive of archives)if(['queued','preparing'].includes(archive.transfer_status||'')&&archive.transfer_request_id)void watchArchiveTransfer(archive.id,archive.transfer_request_id);},[archives,watchArchiveTransfer]);
+      if (!signal.aborted) setError("Подготовка архива ещё выполняется. Её статус сохранён в списке архивов.");
+    } catch (e) { if (!signal.aborted) setError(errorText(e)); }
+    finally { watching.delete(watchKey); }
+  }, [base, id]);
+  useEffect(() => {
+    for (const archive of archives)
+      if (["queued", "preparing"].includes(archive.transfer_status || "") && archive.transfer_request_id)
+        void watchArchiveTransfer(archive.id, archive.transfer_request_id);
+  }, [archives, watchArchiveTransfer]);
   const updateContextUsage = useCallback((threadId: string, incoming: unknown) => {
     const usage = latestContextUsage(contextCache.current[threadId], incoming);
     contextCache.current[threadId] = usage;
@@ -187,7 +220,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     setAnswers(pending ? answerCache.current[pending.requestId] || {} : {});
     setCustomAnswers({});
   }, [updateContextUsage]);
-  const read = useCallback((thread: ChatThread, forceRefresh = false): Promise<void> => {
+  const read = useCallback((thread: ChatThread, forceRefresh = false, passive = true): Promise<void> => {
     const generation = readGeneration.current;
     const key = `${generation}:${thread.id}`;
     const existing = historyReads.current.get(key);
@@ -199,7 +232,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     const state = { promise: Promise.resolve(), refreshAfter: false };
     const readOnce = async () => {
       const currentRevision = revision.current;
-      const response = await api(`${base}/codex/threads/${thread.id}`);
+      const response = await api(`${base}/codex/threads/${thread.id}`, { headers: passive ? passiveReadHeaders : undefined });
       if (generation !== readGeneration.current || selectedRef.current?.id !== thread.id) return;
       const data = response.thread || response;
       if (data.codex_thread_id && data.codex_thread_id !== selectedRef.current.codex_thread_id) {
@@ -248,7 +281,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     return state.promise;
   }, [base, hydrateSnapshot, updateContextUsage]);
 
-  async function choose(thread: ChatThread) {
+  async function choose(thread: ChatThread, passive = false) {
     const generation = ++readGeneration.current;
     const oldId = selectedRef.current?.id;
     if (oldId && draftTimers.current[oldId]) void saveDraft(oldId);
@@ -265,7 +298,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     setMention(null);
     setError("");
     setLoading(true);
-    try { await read(thread); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
+    try { if (!passive || activityScope.current.running) await read(thread, false, passive); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
     finally { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setLoading(false); }
   }
   function newSession() {
@@ -294,12 +327,13 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
       let saved: string | null = null;
       try { saved = localStorage.getItem(`smaartex:session:${id}`); } catch {}
       const previous = items.find((t) => t.id === saved);
-      if (previous) void choose(previous);
+      if (previous) void choose(previous, true);
     });
-    void refreshPolicy();
     return () => { disposed = true; for (const threadId of Object.keys(draftTimers.current)) void saveDraft(threadId); };
   }, [base]);
-
+  useEffect(() => {
+    if (running) void refreshPolicy(true);
+  }, [running, refreshPolicy]);
 
   useEffect(() => {
     const scopeChanged = appliedActivityScope.current?.id !== id || appliedActivityScope.current?.running !== running;
@@ -322,7 +356,14 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     let socket: WebSocket;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
+    let reconnectOnReveal = false;
+    const onVisibilityChange = () => {
+      if (!document.hidden && reconnectOnReveal) connect();
+    };
     function connect() {
+      if (disposed) return;
+      reconnectOnReveal = document.hidden;
+      if (reconnectOnReveal) return;
       socket = new WebSocket(socketUrl(`/ws/workspaces/${id}/codex`));
       socket.onopen = () => {
         if (disposed) return;
@@ -420,8 +461,9 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
         if (event.method === "error") setError(p.error?.message || p.message || "Ошибка Codex");
       };
     }
+    document.addEventListener("visibilitychange", onVisibilityChange);
     connect();
-    return () => { disposed = true; clearTimeout(timer); socket?.close(); setConnected(false); };
+    return () => { disposed = true; document.removeEventListener("visibilitychange", onVisibilityChange); clearTimeout(timer); socket?.close(); setConnected(false); };
   }, [id, running, read, list, hydrateSnapshot, markBusy, updateContextUsage]);
   useEffect(() => { bottom.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [messages, turn]);
   useEffect(() => {
@@ -438,7 +480,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     const directory = slash < 0 ? "" : mention.query.slice(0, slash);
     const prefix = mention.query.slice(slash + 1).toLocaleLowerCase();
     setMentionError("");
-    void api(`${base}/files?path=${encodeURIComponent(directory)}`).then((data) => {
+    void api(`${base}/files?path=${encodeURIComponent(directory)}`, { headers: passiveReadHeaders }).then((data) => {
       if (disposed) return;
       setMentionEntries((data.entries || []).filter((entry: any) => entry.name.toLocaleLowerCase().includes(prefix)).map((entry: any) => ({ ...entry, path: entry.path || [directory, entry.name].filter(Boolean).join("/") })).slice(0, 40));
     }).catch((e) => { if (!disposed) { setMentionEntries([]); setMentionError(errorText(e)); } });
@@ -532,10 +574,12 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     const thread = selectedRef.current;
     if (!thread || thread.archived || !turn) return;
     const requestGeneration = activityGeneration.current;
+    const stillActive = () => requestGeneration === activityGeneration.current
+      && selectedRef.current?.id === thread.id && activeTurnRef.current === turn;
     try {
       await post(`${base}/codex/threads/${thread.id}/interrupt`, { turnId: turn });
-      if (requestGeneration === activityGeneration.current && selectedRef.current?.id === thread.id) setTurnState("interrupting");
-    } catch (e) { if (requestGeneration === activityGeneration.current) setError(errorText(e)); }
+      if (stillActive()) setTurnState("interrupting");
+    } catch (e) { if (stillActive()) setError(errorText(e)); }
   }
   async function archive(thread: ChatThread) {
     if (!confirm("Архивировать эту сессию? История останется на сервере.")) return;
@@ -554,7 +598,7 @@ export default function CodexPanel({ id, running, onFilesChanged, sidebarTarget,
     selectedRef.current = thread; setSelected(thread); callbacks.current.onThreadChange?.(thread.id);
     try { localStorage.setItem(`smaartex:session:${id}`, thread.id); } catch {}
     setMessages([]); setPrompt(""); setContextUsage(null); setQuestion(null); setPlanning(false); setTurn(null); setTurnState(""); setMention(null); setMentionEntries([]); setReview(false); setSessionsOpen(false); setLoading(true); setError("");
-    try { await read(thread); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
+    try { await read(thread, false, false); } catch (e) { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setError(errorText(e)); }
     finally { if (generation === readGeneration.current && selectedRef.current?.id === thread.id) setLoading(false); }
   }
   async function continueArchive(archive:ChatArchive){
