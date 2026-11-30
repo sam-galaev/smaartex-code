@@ -18,6 +18,12 @@
 
 code.smaartex.com {
 	import dns_tls
+	header X-Robots-Tag noindex
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond `User-agent: *
+Allow: /` 200
+	}
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
@@ -44,6 +50,16 @@ code.smaartex.com {
 
 *.preview.smaartex.com {
 	import dns_tls
+	header X-Robots-Tag noindex
+	@preview_robots path /robots.txt
+	reverse_proxy @preview_robots preview-gateway:3003 {
+		@available status 2xx
+		handle_response @available {
+			header Content-Type "text/plain; charset=utf-8"
+			respond `User-agent: *
+Allow: /` 200
+		}
+	}
 	@wrong not expression `{http.request.host}.matches("^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.preview\\.smaartex\\.com$")`
 	respond @wrong 403
 	reverse_proxy preview-gateway:3003
