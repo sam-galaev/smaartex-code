@@ -1,0 +1,13 @@
+{
+  admin off
+  auto_https off
+}
+:8080 {
+  @api path /api/* /healthz /ws/*
+  handle @api {
+    reverse_proxy control:3001
+  }
+  handle {
+    reverse_proxy web:3000
+  }
+}

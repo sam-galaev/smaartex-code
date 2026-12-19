@@ -31,6 +31,7 @@ function Dashboard() {
     workspace?: Workspace;
   } | null>(null);
   const [name, setName] = useState("");
+  const [dialogError, setDialogError] = useState("");
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState("");
   const readStatus = useCallback(async (signal: AbortSignal) => {
@@ -52,15 +53,16 @@ function Dashboard() {
       w.name.toLowerCase().includes(query.toLowerCase()),
   );
   function open(kind: "create" | "rename" | "delete", workspace?: Workspace) {
+    setDialogError("");
     setName(kind === "rename" ? workspace?.name || "" : "");
     setDialog({ kind, workspace });
     setMenu("");
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!dialog) return;
+    if (!dialog || busy) return;
     setBusy(true);
-    setError("");
+    setDialogError("");
     try {
       if (dialog.kind === "create") {
         const d = await post("/api/workspaces", { name });
@@ -78,7 +80,11 @@ function Dashboard() {
       setDialog(null);
       await refresh();
     } catch (e) {
-      setError(errorText(e));
+      setDialogError(
+        e instanceof TypeError
+          ? "Сервис недоступен. Проверьте подключение и повторите сохранение."
+          : errorText(e),
+      );
     } finally {
       setBusy(false);
     }
@@ -307,6 +313,7 @@ function Dashboard() {
           onClose={() => !busy && setDialog(null)}
         >
           <form onSubmit={submit}>
+            <ErrorBanner message={dialogError} />
             {dialog.kind === "delete" && (
               <p className="muted">
                 Контейнеры будут остановлены. Проект можно восстановить из
@@ -331,6 +338,7 @@ function Dashboard() {
               <button
                 type="button"
                 className="button"
+                disabled={busy}
                 onClick={() => setDialog(null)}
               >
                 Отмена

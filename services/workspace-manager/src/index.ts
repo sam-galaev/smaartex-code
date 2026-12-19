@@ -40,7 +40,7 @@ const maxRunning=Number(process.env.MAX_RUNNING_WORKSPACES||2);
 const memory=Number(process.env.WORKSPACE_MEMORY_MB||768)*1024*1024;
 const memoryFor=(role:'shell'|'agent')=>Number(process.env[role==='shell'?'SHELL_MEMORY':'AGENT_MEMORY']||memory);
 const cpusFor=(role:'shell'|'agent')=>Number(process.env[role==='shell'?'SHELL_CPUS':'AGENT_CPUS']||1)*1000000000;
-const docker=new Docker({socketPath:'/var/run/docker.sock'});
+const docker=new Docker({socketPath:process.env.WORKSPACE_DOCKER_SOCKET||'/var/run/docker.sock'});
 const runtimeDiagnostics=createRuntimeDiagnostics();
 const key=(await fs.readFile(process.env.MANAGER_KEY_FILE||'/run/secrets/manager_key','utf8')).trim();
 const app=Fastify({logger:false,bodyLimit:3*1024*1024});

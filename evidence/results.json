@@ -1,0 +1,218 @@
+{
+  "date": "2026-12-19T06:02:05.380Z",
+  "environment": "Chromium / Fastify / PostgreSQL 18 / separate Docker Compose project",
+  "tests": [
+    {
+      "id": 1,
+      "name": "CRUD в браузере и недоступность backend",
+      "initial": [
+        "Учебная карточка CRUD",
+        "Карточка после проверки"
+      ],
+      "steps": [
+        "Создать",
+        "найти и сверить SQL",
+        "заблокировать PATCH и повторить",
+        "архивировать и восстановить"
+      ],
+      "expected": "Сохранённый ввод при сбое. После повтора ровно одно переименование. Архив скрыт из активного списка.",
+      "observed": {
+        "id": "9b6ced47-9875-44b5-a8ef-07822a293d95",
+        "create": 201,
+        "read": 200,
+        "loadingVisible": true,
+        "failedSaveKeptInput": true,
+        "renameEvents": 1,
+        "archivedRead": 404,
+        "restored": true
+      },
+      "status": "passed"
+    },
+    {
+      "id": 2,
+      "name": "Ошибки и границы",
+      "initial": [
+        "пробелы",
+        "неверный previewTarget",
+        "случайный UUID",
+        "80/81 символ"
+      ],
+      "steps": [
+        "Отправить HTTP-запросы",
+        "обновить обычные настройки",
+        "повторить нарушения напрямую в PostgreSQL"
+      ],
+      "expected": "Некорректный ввод отклонён, 80 символов сохранены, настройки обновлены без события переименования.",
+      "observed": {
+        "http": [
+          400,
+          400,
+          404,
+          400
+        ],
+        "boundaryLength": 80,
+        "boundaryStatus": 201,
+        "sqlstates": [
+          "23514",
+          "23514",
+          "23502",
+          "23514",
+          "23503",
+          "23505"
+        ],
+        "validSettings": "f|agent|3000"
+      },
+      "status": "passed"
+    },
+    {
+      "id": 3,
+      "name": "Перезапуск backend",
+      "initial": [
+        "9b6ced47-9875-44b5-a8ef-07822a293d95",
+        "Карточка после проверки"
+      ],
+      "steps": [
+        "docker compose restart control",
+        "повторно открыть панель и прочитать API/SQL"
+      ],
+      "expected": "Проект и сессия переживают перезапуск.",
+      "observed": {
+        "read": 200,
+        "sameRow": true,
+        "uiFound": true
+      },
+      "status": "passed"
+    },
+    {
+      "id": 4,
+      "name": "Принудительный откат UPDATE и INSERT",
+      "initial": [
+        "Карточка после проверки",
+        "Имя для отката",
+        "событий до сбоя 1"
+      ],
+      "steps": [
+        "Повесить триггер на audit_log",
+        "сохранить в UI",
+        "сравнить строку и аудит",
+        "снять триггер и повторить"
+      ],
+      "expected": "HTTP 500, без изменения строки и нового события; после снятия сбоя записываются оба изменения.",
+      "observed": {
+        "status": 500,
+        "response": {
+          "error": "Внутренняя ошибка сервиса"
+        },
+        "beforeName": "Карточка после проверки",
+        "afterFailureName": "Карточка после проверки",
+        "eventsAfterFailure": 1,
+        "nameAfterRetry": "Имя для отката",
+        "eventsAfterRetry": 2
+      },
+      "status": "passed"
+    },
+    {
+      "id": 5,
+      "name": "Повтор и параллельные запросы",
+      "initial": [
+        "9b6ced47-9875-44b5-a8ef-07822a293d95",
+        "событий до проверки 2"
+      ],
+      "steps": [
+        "Повторить последнее имя",
+        "задержать INSERT в триггере на 0,6 с",
+        "параллельно отправить два одинаковых PATCH"
+      ],
+      "expected": "Повтор не меняет аудит. Два параллельных запроса создают одно событие на новое имя.",
+      "observed": {
+        "repeat": 200,
+        "parallel": [
+          200,
+          200
+        ],
+        "name": "Параллельное имя",
+        "eventsAfterRepeat": 2,
+        "eventsAfterParallel": 3
+      },
+      "status": "passed"
+    },
+    {
+      "id": 6,
+      "name": "Границы личных проектов",
+      "initial": [
+        "exam-a",
+        "exam-b",
+        "9b6ced47-9875-44b5-a8ef-07822a293d95"
+      ],
+      "steps": [
+        "Под exam-b запросить свой список, чужой GET, два PATCH, DELETE и restore",
+        "повторить GET без сессии"
+      ],
+      "expected": "Чужой проект скрыт, изменение отклонено, гость получает 401.",
+      "observed": {
+        "list": 200,
+        "otherSeesOnlyOwnList": true,
+        "denied": [
+          404,
+          404,
+          404,
+          404,
+          404,
+          401
+        ],
+        "unchanged": true
+      },
+      "status": "passed"
+    },
+    {
+      "id": 7,
+      "name": "Миграция с данными",
+      "initial": [
+        "миграции 001–006",
+        "2 профиля, 2 проекта, 1 сессия"
+      ],
+      "steps": [
+        "Снять SQL-снимок",
+        "поднять backend с прежней БД",
+        "сверить записи и прочитать старый проект"
+      ],
+      "expected": "Все значения сохранены и новое ограничение валидировано.",
+      "observed": {
+        "users": 2,
+        "workspaces": 2,
+        "threads": 1,
+        "equal": true,
+        "constraintValidated": true,
+        "read": 200,
+        "oldName": "Проект до миграции"
+      },
+      "status": "passed"
+    },
+    {
+      "id": 8,
+      "name": "Восстановление резервной копии",
+      "initial": [
+        "синтетическая smaartex_exam",
+        "smaartex_restored"
+      ],
+      "steps": [
+        "pg_dump без живых сессий",
+        "pg_restore в отдельную БД",
+        "сверить SQL",
+        "открыть Dashboard на восстановленной БД"
+      ],
+      "expected": "Бизнес-данные совпадают, приложение читает восстановленный проект.",
+      "observed": {
+        "sha256": "0286c948f04b0212b97560a96114bfcc8566d9ca156243b90f66b529be496e59",
+        "size": 23943,
+        "users": 2,
+        "workspaces": 4,
+        "auditEvents": 14,
+        "equal": true,
+        "restoredRead": 200,
+        "restoredName": "Параллельное имя"
+      },
+      "status": "passed"
+    }
+  ]
+}

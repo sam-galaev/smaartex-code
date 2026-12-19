@@ -3,3 +3,5 @@
 **/.next
 test-results
 infra/.env
+
+.exam-run

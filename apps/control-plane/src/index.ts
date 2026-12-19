@@ -36,8 +36,8 @@ const reviewDraftSchema=z.object({id:z.string().min(1).max(100),path:z.string().
 const safeManagerCodes=new Set(['ARCHIVE_ARTIFACT_UNREADABLE','ARCHIVE_ARTIFACT_PATH_UNSAFE']);
 const dummyHash=await argon2.hash(randomBytes(32),{type:argon2.argon2id,memoryCost:65536,timeCost:3});
 await app.register(cookie);await app.register(websocket,{options:{maxPayload:1024*1024}});await app.register(rateLimit,{global:false});
-async function audit(actor:string|null,event:string,workspace:string|null=null,metadata:object={}){
- await pool.query('INSERT INTO audit_log(id,actor_user_id,event,workspace_id,safe_metadata) VALUES($1,$2,$3,$4,$5)',[randomUUID(),actor,event,workspace,metadata]);
+async function audit(actor:string|null,event:string,workspace:string|null=null,metadata:object={},db:Pick<typeof pool,'query'>=pool){
+ await db.query('INSERT INTO audit_log(id,actor_user_id,event,workspace_id,safe_metadata) VALUES($1,$2,$3,$4,$5)',[randomUUID(),actor,event,workspace,metadata]);
 }
 async function upstream(base:string,key:string,path:string,method='GET',body?:unknown,clientSignal?:AbortSignal,passive=false){
  const signal=upstreamAbortSignal(clientSignal);
@@ -188,10 +188,31 @@ app.register(async api=>{
  api.get('/api/workspaces/:id/packages',async(req:any)=>{const w=await owned(req);const result=await m(`/workspaces/${w.id}/packages`);await audit(req.user.id,'workspace.packages_viewed',w.id);return result;});
  api.post('/api/workspaces/:id/packages',async(req:any)=>{const w=await owned(req);const packageName=z.string().min(2).max(50).regex(/^[a-z0-9][a-z0-9+.-]+$/);const input=z.object({packages:z.array(packageName).min(1).max(50)}).strict().parse(req.body);const result=await m(`/workspaces/${w.id}/packages`,'POST',input);await audit(req.user.id,'workspace.packages_requested',w.id,{packages:input.packages});return result;});
  for(const action of ['start','stop']as const)api.post(`/api/workspaces/:id/${action}`,async(req:any)=>{const w=await owned(req);const result=await m(`/workspaces/${w.id}/${action}`,'POST',{});const expectedStatus=action==='start'?'running':'stopped';if(result?.status!==expectedStatus)fault(502,'Некорректный ответ сервиса');await pool.query('UPDATE workspaces SET status=$1,last_active_at=now(),updated_at=now() WHERE id=$2',[expectedStatus,w.id]);await audit(req.user.id,`workspace.${action}`,w.id);return result;});
- api.patch('/api/workspaces/:id',async(req:any)=>{const w=await owned(req);const v=z.object({name:z.string().trim().min(1).max(80).optional(),idleSleep:z.boolean().optional(),previewPort:z.literal(3000).optional(),previewTarget:z.enum(['shell','agent']).optional()}).parse(req.body);await pool.query(
-   'UPDATE workspaces SET name=COALESCE($1,name),idle_sleep=COALESCE($2,idle_sleep),preview_port=COALESCE($3,preview_port),preview_target=COALESCE($4,preview_target),updated_at=now() WHERE id=$5',
-   [v.name??null,v.idleSleep??null,v.previewPort??null,v.previewTarget??null,w.id]
- );return {ok:true};});
+ api.patch('/api/workspaces/:id',async(req:any)=>{
+  const id=uuid.parse(req.params.id);
+  const client=await pool.connect();
+  let broken=false;
+  try{
+   await client.query('BEGIN');
+   const {rows:[current]}=await client.query<{name:string}>(
+    'SELECT name FROM workspaces WHERE id=$1 AND owner_user_id=$2 AND deleted_at IS NULL FOR UPDATE',[id,req.user.id]);
+   if(!current)fault(404,'Workspace не найден');
+   const v=z.object({name:z.string().trim().min(1).max(80).optional(),idleSleep:z.boolean().optional(),previewPort:z.literal(3000).optional(),previewTarget:z.enum(['shell','agent']).optional()}).parse(req.body);
+   const renamed=v.name!==undefined&&v.name!==current.name;
+   const settingsChanged=v.idleSleep!==undefined||v.previewPort!==undefined||v.previewTarget!==undefined;
+   if(renamed||settingsChanged){
+    await client.query(
+     'UPDATE workspaces SET name=COALESCE($1,name),idle_sleep=COALESCE($2,idle_sleep),preview_port=COALESCE($3,preview_port),preview_target=COALESCE($4,preview_target),updated_at=now() WHERE id=$5',
+     [v.name??null,v.idleSleep??null,v.previewPort??null,v.previewTarget??null,id]);
+   }
+   if(renamed)await audit(req.user.id,'workspace.renamed',id,{},client);
+   await client.query('COMMIT');
+   return {ok:true};
+  }catch(error){
+   try{await client.query('ROLLBACK');}catch{broken=true;}
+   throw error;
+  }finally{client.release(broken);}
+ });
  api.delete('/api/workspaces/:id',async(req:any)=>{const w=await owned(req);if(req.body?.confirm!==w.name)fault(400,'Введите имя workspace для подтверждения');const result=await m(`/workspaces/${w.id}`,'DELETE');if(result?.quarantined!==true)fault(502,'Некорректный ответ сервиса');await pool.query("UPDATE workspaces SET deleted_at=now(),status='stopped' WHERE id=$1",[w.id]);await audit(req.user.id,'workspace.quarantined',w.id);return {ok:true};});
  api.post('/api/workspaces/:id/restore',async(req:any)=>{const w=await owned(req,true);const result=await m(`/workspaces/${w.id}/restore`,'POST',{});if(result?.restored!==true)fault(502,'Некорректный ответ сервиса');await pool.query('UPDATE workspaces SET deleted_at=NULL WHERE id=$1',[w.id]);await audit(req.user.id,'workspace.restored',w.id);return {ok:true};});
  api.get('/api/workspaces/:id/files',async(req:any)=>{const w=await owned(req);const q=z.object({path:z.string().max(4096).default(''),type:z.enum(['read','list']).optional()}).parse(req.query);return workspaceRead(req,`/workspaces/${w.id}/${q.type==='read'?'file':'files'}?path=${encodeURIComponent(q.path)}`);});
